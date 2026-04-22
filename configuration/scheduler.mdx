@@ -1,0 +1,125 @@
+---
+title: "Account scheduler configuration"
+description: "Tune gpt2api's account scheduler: per-account lease intervals, daily quota circuit breakers, 429 cooldown, and upstream timeouts for image generation."
+---
+
+The scheduler is the anti-ban core of gpt2api. Every request to `chatgpt.com` is gated by the scheduler, which selects an eligible account from the pool, acquires a Redis distributed lock on it, and holds that lock for the lifetime of the request. This guarantees that one account handles at most one request at a time and that consecutive requests from the same account are spaced far enough apart to avoid triggering `chatgpt.com`'s risk controls.
+
+## How the scheduler works
+
+When a request arrives:
+
+1. The scheduler scans the account pool for an account that is `idle`, has not been used within `min_interval_sec`, has not crossed its `daily_usage_ratio` threshold, and is not in a 429 cooldown period.
+2. It acquires a Redis distributed lock for the chosen account with a TTL of `lock_ttl_sec`. If the server crashes mid-request, the lock expires automatically and the account becomes available again.
+3. The ChatGPT client runs the upstream call using that account.
+4. On completion, the lock is released and the account's last-used timestamp and quota counters are updated.
+
+Each account is also locked to a single proxy. This means that if one account triggers a risk event, only that account and proxy are affected — other accounts in the pool continue serving requests normally.
+
+## Scheduler parameters
+
+All scheduler parameters live under the `scheduler` key in `configs/config.yaml`.
+
+<ParamField body="scheduler.min_interval_sec" type="integer">
+  The minimum number of seconds that must elapse between consecutive uses of the same account. This is the primary anti-ban lever. A shorter interval increases throughput (more requests per account per hour) but increases the risk of triggering `chatgpt.com`'s frequency-based risk controls.
+
+  At the default value of `60`, each account can handle at most one request per minute, meaning a pool of 100 accounts can sustain approximately 100 concurrent image generation requests.
+
+  Default: `60`
+</ParamField>
+
+<ParamField body="scheduler.daily_usage_ratio" type="number">
+  Circuit-breaker threshold expressed as a fraction of the account's daily quota. When an account's measured daily usage exceeds this ratio, the scheduler marks it as circuit-broken and stops routing requests to it for the remainder of the day. It recovers automatically at the next quota reset.
+
+  For example, `0.6` means the account is taken offline when it has consumed 60% of its daily image quota, leaving headroom to avoid hard rate-limit errors.
+
+  Default: `0.6`
+</ParamField>
+
+<ParamField body="scheduler.lock_ttl_sec" type="integer">
+  TTL in seconds for the Redis distributed lock held on an account during a request. If the server process dies or the request hangs, the lock expires after this duration and the account becomes available again. Set this to at least as long as your longest expected request duration. For batch image generation with SSE, 1200 seconds (20 minutes) is a safe upper bound.
+
+  Default: `1200`
+</ParamField>
+
+<ParamField body="scheduler.cooldown_429_sec" type="integer">
+  How long, in seconds, an account is placed in cooldown after receiving a 429 (Too Many Requests) response from `chatgpt.com`. During cooldown the account is excluded from scheduling. Increasing this value is more conservative but reduces throughput from affected accounts.
+
+  Default: `600`
+</ParamField>
+
+<ParamField body="scheduler.warned_pause_hours" type="integer">
+  How many hours an account is forcibly suspended after `chatgpt.com` returns a warning or policy page. This is a more severe event than a 429 — the account is parked for this duration before being allowed back into the pool.
+
+  Default: `24`
+</ParamField>
+
+## Upstream parameters
+
+These parameters control the HTTP client used to call `chatgpt.com`. They live under the `upstream` key.
+
+<ParamField body="upstream.base_url" type="string">
+  The base URL of the upstream service. Do not change this unless you are running behind a custom proxy or debugging with a traffic capture tool.
+
+  Default: `https://chatgpt.com`
+</ParamField>
+
+<ParamField body="upstream.request_timeout_sec" type="integer">
+  Overall request timeout in seconds for upstream HTTP calls. This covers the full round trip including the sentinel exchange and the initial response headers for the SSE stream. 60 seconds is sufficient for most cases.
+
+  Default: `60`
+</ParamField>
+
+<ParamField body="upstream.sse_read_timeout_sec" type="integer">
+  Timeout in seconds for reading the SSE body stream from `chatgpt.com`. Image generation — especially batch requests (`n > 1`) or IMG2 gray-bucket retry loops — can take several minutes. Set this to at least 300 seconds for image workloads. Lowering it risks premature disconnections that count against the account's request history without producing an image.
+
+  Default: `300`
+</ParamField>
+
+## Concurrency capacity table
+
+The table below shows the sustained request throughput you can achieve at different pool sizes and `min_interval_sec` settings. Numbers assume all accounts are healthy and in the IMG2 cohort (single-turn completions).
+
+| Account pool size | `min_interval_sec` | Sustained throughput |
+|---|---|---|
+| 10 | 60 | ~10 requests/min |
+| 50 | 60 | ~50 requests/min |
+| 100 | 60 | ~100 requests/min (≥1000 concurrent image tasks/hr) |
+| 100 | 30 | ~200 requests/min (higher ban risk) |
+| 200 | 60 | ~200 requests/min |
+| 500 | 60 | ~500 requests/min |
+
+<Note>
+  These numbers reflect the scheduler's scheduling rate, not wall-clock latency. Each image generation call takes 10–60 seconds upstream, so "100 requests/min" means you can accept 100 new requests per minute into the queue, not that all 100 finish in one minute.
+</Note>
+
+## Tuning guidance
+
+**For maximum anti-ban safety**, increase `min_interval_sec` to 90–120 and keep `daily_usage_ratio` at or below `0.5`. This sacrifices throughput for stability when your account pool is small or when accounts are flagged as high-value (low IMG2 hit rates are a sign of closer scrutiny).
+
+**For maximum throughput**, lower `min_interval_sec` toward 30, increase `daily_usage_ratio` toward 0.8, and expand your account pool horizontally. Pair each account with a dedicated proxy — mixing IPs across accounts is the fastest way to trigger batch bans.
+
+**After a wave of 429s**, check whether `cooldown_429_sec` is long enough. If accounts are re-entering the pool before `chatgpt.com`'s rate-limit window resets, they will continue to get 429s in a loop. Temporarily increasing `cooldown_429_sec` to 1800–3600 can break the cycle.
+
+**Production connection pools**: Redis `pool_size` and MySQL `max_open_conns` both default to 100, which is adequate for development. In production, set both to at least 500. The scheduler issues multiple Redis commands per request (lock acquire, lease update, quota check), so a small pool becomes a bottleneck at high concurrency.
+
+```yaml
+# Production-oriented scheduler config
+scheduler:
+  min_interval_sec: 60
+  daily_usage_ratio: 0.6
+  lock_ttl_sec: 1200
+  cooldown_429_sec: 600
+  warned_pause_hours: 24
+
+upstream:
+  base_url: "https://chatgpt.com"
+  request_timeout_sec: 60
+  sse_read_timeout_sec: 300
+
+redis:
+  pool_size: 500    # increase from default 100
+
+mysql:
+  max_open_conns: 500   # increase from default 100
+```

@@ -1,0 +1,52 @@
+---
+title: "gpt2api: self-hosted OpenAI image gateway"
+description: "gpt2api turns ChatGPT Plus/Team accounts into an OpenAI image API with account pooling, credit wallet, proxy management, and admin dashboard."
+---
+
+gpt2api bridges your ChatGPT Plus, Team, or Codex accounts with any OpenAI-compatible client. It reverse-engineers the `chatgpt.com` API and re-exposes it at `/v1/images/generations` — the same endpoint shape as the official OpenAI SDK. Point your `base_url` at your server, supply a `sk-` key you manage yourself, and start generating high-quality images without buying official API credits.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="GPT-Image-2 generation" icon="image" href="/features/image-generation">
+    Text-to-image and image-to-image with automatic IMG2 gray-bucket detection. A single call can return up to 4 high-res images when the account is in the IMG2 cohort.
+  </Card>
+  <Card title="Multi-account pool" icon="users" href="/features/account-pool">
+    Import accounts via AT, RT, ST, or JSON session data. Accounts auto-refresh, detect quota, and circuit-break when hitting risk controls.
+  </Card>
+  <Card title="Proxy pool" icon="server" href="/features/proxy-pool">
+    HTTP and SOCKS5 proxy management with per-account binding and automated health scoring. Each account is locked to one proxy to avoid IP fingerprint mixing.
+  </Card>
+  <Card title="Distributed scheduler" icon="rocket" href="/configuration/scheduler">
+    Redis-backed scheduler with per-account minimum intervals, daily quota circuit breaking, and 429 cooldown — all tunable from `config.yaml`.
+  </Card>
+  <Card title="Credit billing" icon="coins" href="/features/billing-credits">
+    Pre-deduct credit wallet with group multipliers (VIP, internal, channel), recharge packages, and EPay integration for end-user monetization.
+  </Card>
+  <Card title="Admin dashboard" icon="code" href="/admin/dashboard">
+    Vue 3 single-page console covering account pools, proxies, user management, usage analytics, audit logs, and database backups.
+  </Card>
+</CardGroup>
+
+## Who it's for
+
+gpt2api is designed for three main use cases:
+
+- **API resellers** — you hold a pool of ChatGPT Plus/Team accounts and want to sell OpenAI-compatible image generation to downstream developers or end users, complete with credit billing and quota enforcement.
+- **Internal teams** — you want a centralized proxy for your organization's ChatGPT accounts, with usage tracking, per-user keys, and audit logging for compliance.
+- **Self-hosters** — you want to use your own accounts to generate images via the OpenAI SDK without paying OpenAI API prices, and you want full control over scheduling and rate limiting.
+
+<Note>
+  The current version focuses on image generation (`gpt-image-2` / `picture_v2` IMG2). The `/v1/chat/completions` route is fully implemented in the codebase but the UI entry is disabled by default while a Turnstile solver integration is pending. See the [architecture overview](/architecture) for details.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Deploy with Docker and make your first image generation call in under five minutes.
+  </Card>
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    Understand the gateway, scheduler, account pool, and data flow end to end.
+  </Card>
+</CardGroup>

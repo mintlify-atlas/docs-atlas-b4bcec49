@@ -1,80 +1,217 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Get started with gpt2api"
+description: "Deploy gpt2api with Docker Compose, add your ChatGPT accounts, and make your first image generation request using the OpenAI SDK or curl."
 ---
 
-## Get started in three steps
+This guide walks you through deploying gpt2api on a single server, importing your ChatGPT accounts and proxies, and generating your first image via the OpenAI-compatible API. The whole process takes about five minutes once Docker is installed.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Prerequisites">
+    Before you start, make sure you have:
 
-### Step 1: Set up your local environment
+    - **Docker 24+** with the `docker compose` plugin installed
+    - A VPS or server that can reach `chatgpt.com` directly, **or** at least one HTTP/SOCKS5 proxy that can
+    - At least one **ChatGPT Plus, Team, or Codex** account (you'll need to export its AT, RT, ST tokens or a JSON session file)
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    <Info>
+      gpt2api uses TLS fingerprinting (`utls`) to mimic a real browser's TLS handshake when talking to `chatgpt.com`. A server with a direct connection works best; a proxy is also supported and recommended for production to isolate account IP fingerprints.
+    </Info>
+  </Step>
 
-### Step 2: Deploy your changes
+  <Step title="Clone and configure">
+    Clone the repository and copy the example environment file:
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    ```bash
+    git clone https://github.com/432539/gpt2api.git
+    cd gpt2api/deploy
+    cp .env.example .env
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    Open `.env` and set these four values — the defaults are intentionally insecure placeholders:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```env
+    JWT_SECRET=<at-least-32-character-random-string>
+    CRYPTO_AES_KEY=<exactly-64-hex-characters>
+    MYSQL_ROOT_PASSWORD=<strong-password>
+    MYSQL_PASSWORD=<strong-password>
+    ```
 
-### Step 3: Go live
+    You can generate secure values with `openssl`:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```bash
+    # Generate CRYPTO_AES_KEY (64 hex chars = 32 bytes AES-256)
+    openssl rand -hex 32
+
+    # Generate JWT_SECRET (48+ character random string)
+    openssl rand -base64 48 | tr -d '=/+' | cut -c1-48
+    ```
+
+    <Warning>
+      Never run in production with the default placeholder secrets. The `CRYPTO_AES_KEY` encrypts stored account tokens (AT/cookies) at rest. If you change it after accounts are imported, you will need to re-import them.
+    </Warning>
+  </Step>
+
+  <Step title="Start Docker Compose">
+    Build and start all three services (MySQL 8, Redis 7, and the gpt2api server):
+
+    ```bash
+    docker compose up -d --build
+    ```
+
+    On first start, the server waits for MySQL to become healthy, then runs database migrations automatically via Goose. Follow the logs to confirm startup completes:
+
+    ```bash
+    docker compose logs -f server
+    ```
+
+    You should see migration output followed by a line like:
+
+    ```
+    server started  addr=:8080
+    ```
+
+    The services expose these ports by default:
+
+    | Service | Port | Purpose |
+    |---------|------|---------|
+    | server  | 8080 | OpenAI-compatible gateway + admin UI |
+    | mysql   | 3306 | Business database |
+    | redis   | 6379 | Distributed locks and rate limiting |
+  </Step>
+
+  <Step title="First login">
+    Open `http://<your-server-ip>:8080/` in your browser.
+
+    Log in with the default superadmin credentials:
+
+    - **Email:** `admin@example.com`
+    - **Password:** `admin123`
+
+    <Warning>
+      Change the admin password immediately after your first login. Go to **Personal Center → Profile** and update it before exposing the service to the internet.
+    </Warning>
+  </Step>
+
+  <Step title="Add proxies and accounts">
+    Before gpt2api can call `chatgpt.com`, it needs at least one proxy and one account.
+
+    **Add a proxy:**
+
+    1. Go to **Admin → Proxy management**
+    2. Click **New proxy** and enter an HTTP or SOCKS5 proxy URL (e.g. `http://user:pass@host:port`)
+    3. Click **Probe** to verify the health score turns green
+
+    **Import accounts:**
+
+    1. Go to **Admin → GPT accounts**
+    2. Click **Bulk import** and paste your account credentials in JSON, AT, RT, or ST format
+    3. Bind each account to the proxy you just added
+    4. Click **Probe quota all** to verify quota detection
+
+    **Verify models:**
+
+    1. Go to **Admin → Model configuration**
+    2. Confirm `gpt-image-2` is listed and enabled
+
+    **Add credits to your user:**
+
+    1. Go to **Admin → User management**
+    2. Find your account and click **Adjust credits** to add a balance for testing
+  </Step>
+
+  <Step title="Generate your first image">
+    You're ready to make your first request. Create an API key first:
+
+    1. Go to **Personal Center → API Keys**
+    2. Click **Create key** — copy the `sk-` value shown (it won't be displayed again)
+
+    **Using curl:**
+
+    ```bash
+    curl https://your-domain.com/v1/images/generations \
+      -H "Authorization: Bearer sk-xxx" \
+      -H "Content-Type: application/json" \
+      -d '{"model":"gpt-image-2","prompt":"a cute orange cat playing with yarn, studio ghibli style","n":1,"size":"1024x1024"}'
+    ```
+
+    A successful response looks like this — the image URL is a signed proxy that routes through gpt2api to bypass `chatgpt.com` hotlink protection:
+
+    ```json
+    {
+      "created": 1776582860,
+      "data": [
+        {
+          "url": "https://your-domain.com/p/img/img_2631ffad.../0?exp=...&sig=..."
+        }
+      ]
+    }
+    ```
+
+    **Using the Python OpenAI SDK:**
+
+    <CodeGroup>
+    ```python Python
+    from openai import OpenAI
+
+    client = OpenAI(
+        base_url="https://your-domain.com/v1",
+        api_key="sk-xxx",
+    )
+
+    resp = client.images.generate(
+        model="gpt-image-2",
+        prompt="cyberpunk alley in the rain, cinematic lighting",
+        n=2,
+        size="1792x1024",
+    )
+
+    for img in resp.data:
+        print(img.url)
+    ```
+
+    ```bash curl
+    curl https://your-domain.com/v1/images/generations \
+      -H "Authorization: Bearer sk-xxx" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "model": "gpt-image-2",
+        "prompt": "cyberpunk alley in the rain, cinematic lighting",
+        "n": 2,
+        "size": "1792x1024"
+      }'
+    ```
+    </CodeGroup>
+
+    To confirm IMG2 gray-bucket status, watch the server logs:
+
+    ```bash
+    docker compose logs -f server
+    ```
+
+    A successful IMG2 hit looks like:
+
+    ```
+    image runner IMG2 direct hit (from SSE)
+    image runner result summary  turns_used=1 is_preview=false signed_count=2
+    ```
+
+    If you see `is_preview=true`, the account isn't in the IMG2 cohort yet. See [IMG2 gray-bucket](/features/img2-gray-bucket) for details on measuring and improving hit rates.
+  </Step>
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Architecture overview" icon="diagram-project" href="/architecture">
+    Understand how the scheduler, account pool, and ChatGPT client work together.
+  </Card>
+  <Card title="Scheduler configuration" icon="sliders" href="/configuration/scheduler">
+    Tune `min_interval_sec`, `daily_usage_ratio`, and 429 cooldown for your account pool size.
+  </Card>
+  <Card title="IMG2 gray-bucket" icon="bullseye" href="/features/img2-gray-bucket">
+    Measure IMG2 hit rates per account and route high-hit accounts to critical workloads.
+  </Card>
+  <Card title="Scaling" icon="server" href="/deployment/scaling">
+    Run multiple server replicas behind a load balancer using Redis distributed locking.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

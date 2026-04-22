@@ -1,0 +1,111 @@
+---
+title: "POST /v1/chat/completions — chat interface"
+description: "Use /v1/chat/completions with an image model to generate images. The last user message becomes the prompt; the assistant reply contains markdown image links."
+---
+
+The `/v1/chat/completions` endpoint accepts standard OpenAI chat messages. When the requested model is an image model (such as `gpt-image-2`), the server extracts the last user message as the image prompt, runs the full image generation pipeline, and returns a standard chat completion response with markdown image links in the assistant content.
+
+This lets clients that already use the chat completions interface generate images without changing endpoints — just switch the `model` parameter.
+
+<Info>
+  For production image generation, prefer [`POST /v1/images/generations`](/api/images-generations). It returns richer metadata including `task_id`, `is_preview`, `file_id`, and supports `reference_images` and `async` mode.
+</Info>
+
+## Request
+
+**`POST /v1/chat/completions`**
+
+**Authorization:** `Bearer sk-xxx`
+
+### Body parameters
+
+<ParamField body="model" type="string" required>
+  Model slug. When this is an image model type, the request is routed through the image generation pipeline.
+</ParamField>
+
+<ParamField body="messages" type="object[]" required>
+  Array of chat messages following the OpenAI format. The last message with `role: "user"` is used as the image generation prompt.
+  <Expandable title="message object">
+    <ParamField body="role" type="string" required>
+      Must be `"user"`, `"assistant"`, or `"system"`.
+    </ParamField>
+    <ParamField body="content" type="string" required>
+      Message text. For image models, the last user message content becomes the prompt.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="stream" type="boolean" default="false">
+  If `true`, returns a streaming SSE response. For image models this parameter is accepted but generation is always synchronous — the full response is returned in a single chunk.
+</ParamField>
+
+## Response
+
+The response follows the standard OpenAI chat completion format. For image models, the `content` field of the assistant message contains markdown image links pointing to HMAC-signed proxy URLs.
+
+```json
+{
+  "id": "chatcmpl-xxx",
+  "object": "chat.completion",
+  "created": 1776582860,
+  "model": "gpt-image-2",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "![generated](https://your-domain.com/p/img/img_xxx/0?exp=...&sig=...)"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  }
+}
+```
+
+When the IMG2 pipeline was not reached and a preview image was returned instead, the assistant content includes a warning prefix before the image link.
+
+## Examples
+
+<CodeGroup>
+
+```bash curl
+curl https://your-domain.com/v1/chat/completions \
+  -H "Authorization: Bearer sk-xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2",
+    "messages": [
+      {"role": "user", "content": "a futuristic city at sunset, cinematic lighting"}
+    ]
+  }'
+```
+
+```python Python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://your-domain.com/v1",
+    api_key="sk-xxx",
+)
+
+resp = client.chat.completions.create(
+    model="gpt-image-2",
+    messages=[
+        {"role": "user", "content": "a futuristic city at sunset, cinematic lighting"}
+    ],
+)
+
+# Content contains a markdown image link
+print(resp.choices[0].message.content)
+```
+
+</CodeGroup>
+
+<Warning>
+  Text models (GPT-4, GPT-5, etc.) are disabled by default in gpt2api. The chat completions endpoint is primarily intended for use with image models in the current release. See the README for instructions on re-enabling text model support.
+</Warning>

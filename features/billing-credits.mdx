@@ -1,0 +1,111 @@
+---
+title: "Credit billing and recharge"
+description: "gpt2api's credit wallet pre-deducts before each call and refunds on failure. Covers cost calculation, group multipliers, per-key quotas, and EPay recharge."
+---
+
+gpt2api uses a pre-paid credit wallet to gate every API call. Credits are deducted before the upstream request is dispatched and refunded automatically if the request fails. This design prevents callers from accumulating debt and keeps accounting consistent even when upstream calls time out or return errors.
+
+## How the credit wallet works
+
+<Steps>
+  <Step title="Pre-deduct">
+    When a request arrives at `/v1/images/generations`, gpt2api calculates the estimated cost and locks that amount from the caller's balance before touching `chatgpt.com`. If the balance is insufficient, the request is rejected immediately with HTTP 402.
+  </Step>
+  <Step title="Upstream execution">
+    The request is dispatched to `chatgpt.com` via the account pool. The locked credits are held during this phase.
+  </Step>
+  <Step title="Settle on success">
+    When the runner returns a successful result, the pre-deducted amount is confirmed as spent and written to the billing log.
+  </Step>
+  <Step title="Refund on failure">
+    If the upstream call fails for any reason — no available account, rate limit, timeout, upstream error — the full pre-deducted amount is returned to the caller's balance automatically. No manual intervention is needed.
+  </Step>
+</Steps>
+
+## Pricing formula
+
+The cost of a single image generation call is:
+
+```
+cost = price_per_image × n × group_ratio
+```
+
+| Variable | Source |
+|----------|--------|
+| `price_per_image` | Set per model in **Admin → Model configuration** |
+| `n` | The `n` parameter in the request (1–4 images) |
+| `group_ratio` | The multiplier assigned to the caller's user group (see below) |
+
+For example, if `price_per_image` is 10 credits, `n=2`, and the caller is in a group with `ratio=1.5`, the cost is `10 × 2 × 1.5 = 30` credits.
+
+## Group multipliers
+
+Every user belongs to a group. Groups let you offer differentiated pricing without changing the per-model base price:
+
+<CardGroup cols={3}>
+  <Card title="Standard" icon="user">
+    `ratio=1.0` — default for all new users. Full price, no discount or surcharge.
+  </Card>
+  <Card title="VIP" icon="star">
+    `ratio<1.0` — discounted rate for high-volume or premium customers. Example: `ratio=0.8` gives 20% off.
+  </Card>
+  <Card title="Internal / channel" icon="building">
+    Custom ratio for internal teams or resellers. Can be above or below 1.0 depending on the arrangement.
+  </Card>
+</CardGroup>
+
+Manage groups at **Admin → User groups**. Each group has a name, a `ratio`, and optional RPM and daily quota overrides.
+
+## Per-API-key limits
+
+In addition to credit balance, each API key can have independent rate limits:
+
+| Limit | Field | Description |
+|-------|-------|-------------|
+| RPM | `rpm` | Maximum requests per minute for this key. `0` means unlimited (subject to group RPM cap) |
+| Daily quota | `daily_quota` | Maximum credit spend per calendar day. Resets at midnight UTC |
+| Model whitelist | `model_whitelist` | Comma-separated list of model slugs this key may call. Empty means all models allowed |
+| IP whitelist | `ip_whitelist` | CIDR ranges allowed to use this key. Empty means any IP |
+
+Configure key limits at **Personal → API keys** (for your own keys) or **Admin → Global keys** (for all keys).
+
+<Note>
+  RPM is enforced with a Redis token bucket. The bucket refills every 60 seconds. Requests that exceed the RPM cap receive HTTP 429 and the pre-deduct is not attempted, so no credits are consumed.
+</Note>
+
+## EPay recharge
+
+gpt2api integrates with the [EPay](https://www.epay.pro) payment gateway to let end-users purchase credit packages without admin involvement.
+
+<Steps>
+  <Step title="Configure EPay">
+    Set `epay.gateway_url`, `epay.pid`, and `epay.key` in `configs/config.yaml` (or the corresponding `GPT2API_EPAY_*` environment variables).
+  </Step>
+  <Step title="Create recharge packages">
+    Go to **Admin → Recharge orders → Packages** and define one or more credit bundles (e.g., 100 credits for $5, 500 credits for $20).
+  </Step>
+  <Step title="User purchases">
+    Users visit **Personal → Billing and recharge**, select a package, and are redirected to the EPay payment page. On successful payment, gpt2api receives the callback and adds the purchased credits to the user's wallet automatically.
+  </Step>
+</Steps>
+
+## Admin credit management
+
+Admins can adjust any user's balance manually:
+
+- **Admin → Credit management → Adjust** — add or subtract credits, with a required reason note that is written to the audit log.
+- **Admin → Credit management → Transaction log** — full ledger of every credit movement across all users: pre-deducts, settles, refunds, manual adjustments, and recharge credits.
+
+<Warning>
+  Manual credit adjustments are logged in the audit trail and require the `X-Admin-Confirm` header for amounts above a configurable threshold. This protects against accidental bulk adjustments.
+</Warning>
+
+## Personal dashboard
+
+Users can review their own billing at any time without admin access:
+
+| Page | Path | What you see |
+|------|------|--------------|
+| Balance | Personal → Dashboard | Current credit balance and 14-day spend chart |
+| Billing history | Personal → Usage | Per-request credit deductions with model, timestamp, and status |
+| Recharge | Personal → Billing and recharge | Available packages and past recharge orders |

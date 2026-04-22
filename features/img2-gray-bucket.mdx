@@ -1,0 +1,130 @@
+---
+title: "IMG2 gray-bucket detection and retry"
+description: "How gpt2api detects ChatGPT IMG2 gray-bucket assignments, auto-retries to secure final images, and reports hit rates per account via logs and SQL."
+---
+
+ChatGPT Plus and Team accounts are not all equal when it comes to image generation. Since early 2026, `chatgpt.com` has been progressively rolling out the **IMG2 pipeline** to a subset of accounts. When an account lands in the IMG2 gray bucket, a single upstream call returns two full-resolution final images instead of the lower-quality IMG1 preview. gpt2api detects which bucket each account is in from structured log events and retries automatically within the same conversation to maximize output quality.
+
+## What is the IMG2 gray bucket?
+
+The IMG2 pipeline is a server-side assignment, not a setting you control. `chatgpt.com` randomly buckets eligible Plus and Team accounts into two groups:
+
+<CardGroup cols={2}>
+  <Card title="IMG2 bucket (gray)" icon="image">
+    Single upstream call returns **2 full-resolution final images** immediately. No preview intermediate. Faster, higher quality, and more images per credit.
+  </Card>
+  <Card title="IMG1 bucket (standard)" icon="eye">
+    Call returns a low-resolution **preview image** first. The account can be retried within the same conversation to attempt a final image, but output is lower quality.
+  </Card>
+</CardGroup>
+
+<Note>
+  Free accounts are never assigned to the IMG2 bucket. Only ChatGPT Plus and Team accounts are eligible.
+</Note>
+
+## How gpt2api detects bucket hits
+
+gpt2api instruments every key step of the image runner with structured log events. Watch `docker compose logs -f server` for the `image runner` prefix to see exactly what happened on each call.
+
+### IMG2 hit (full-res, no retry needed)
+
+When an account is in the IMG2 bucket, you will see one of these two patterns:
+
+```text
+image runner SSE parsed         sse_fids=[file_xxx,file_yyy] finish_type=stop image_gen_task_id=...
+image runner IMG2 direct hit (from SSE)
+image runner result summary     turns_used=1 is_preview=false refs=[{fid,sid},{fid,sid}] signed_count=2
+```
+
+Or, if the final images arrived during the polling phase rather than the SSE stream:
+
+```text
+image runner poll done          poll_status=IMG2 poll_fids=[file_xxx,file_yyy]
+image runner IMG2 poll hit
+image runner result summary     turns_used=1 is_preview=false signed_count=2
+```
+
+### IMG1 preview with auto-retry
+
+When the account is not in the IMG2 bucket, gpt2api automatically retries inside the same conversation up to 3 turns to try for a final image:
+
+```text
+image runner preview_only, retry in same conversation   turn=1 max_turns=3
+image runner preview_only, retry in same conversation   turn=2 max_turns=3
+image runner result summary     turns_used=3 is_preview=true signed_count=1
+```
+
+The `is_preview: true` field on the API response signals this outcome to your application.
+
+## Auto-retry behavior
+
+<Steps>
+  <Step title="First attempt">
+    gpt2api sends the prompt via the upstream `f/conversation` SSE channel. It parses tool messages and `fid`/`sid` pairs from the stream.
+  </Step>
+  <Step title="IMG2 check">
+    If the SSE or subsequent poll reveals 2 final images, the runner stops immediately and marks `is_preview=false`.
+  </Step>
+  <Step title="Retry (up to 3 turns)">
+    If only a preview image was returned (`preview_only`), the runner issues a follow-up message in the **same conversation** and repeats the check. This happens at most 3 times (`max_turns=3`) to stay within `chatgpt.com`'s rate limits.
+  </Step>
+  <Step title="Settle and return">
+    After the final turn — whether IMG2 hit or not — gpt2api signs the result URLs with HMAC, settles billing, and returns the response.
+  </Step>
+</Steps>
+
+<Warning>
+  Calls with `reference_images` skip the retry loop. Re-uploading reference images on each retry would waste time and resources, so only 1 attempt is made.
+</Warning>
+
+## The `is_preview` response field
+
+Every `/v1/images/generations` response includes `is_preview` (defined in `internal/gateway/images.go`):
+
+```json
+{
+  "created": 1776582860,
+  "task_id": "img_2631ffad...",
+  "is_preview": true,
+  "data": [
+    { "url": "https://your-domain.com/p/img/img_2631ffad.../0?exp=...&sig=..." }
+  ]
+}
+```
+
+| Value | Meaning |
+|-------|---------|
+| `false` | IMG2 hit. The images are full-resolution final outputs. |
+| `true` | IMG1 fallback. The image is a lower-quality preview; all retry turns were exhausted. |
+
+Your downstream application can use this field to surface a soft warning to end-users or to trigger a retry with a different API key.
+
+## Measuring hit rates per account
+
+Every image task is persisted to the `image_tasks` table with `account_id`, `status`, and `image_urls`. Use the query below to rank accounts by their IMG2 hit rate over the last 24 hours:
+
+```sql
+SELECT account_id, COUNT(*) AS total,
+  SUM(JSON_LENGTH(image_urls) >= 2) AS img2_count,
+  ROUND(SUM(JSON_LENGTH(image_urls) >= 2) * 100 / COUNT(*), 2) AS img2_rate_pct
+FROM image_tasks
+WHERE status = 'success' AND created_at > NOW() - INTERVAL 1 DAY
+GROUP BY account_id ORDER BY img2_rate_pct DESC;
+```
+
+`JSON_LENGTH(image_urls) >= 2` counts tasks where at least 2 images were returned — the definitive signal of an IMG2 hit.
+
+## Operational recommendations
+
+<CardGroup cols={2}>
+  <Card title="Segregate by hit rate" icon="chart-bar">
+    Route high-value or latency-sensitive workloads to accounts with consistently high `img2_rate_pct`. Use the admin dashboard account list to filter and re-assign.
+  </Card>
+  <Card title="Monitor in the dashboard" icon="gauge">
+    Admin → GPT accounts shows per-account task counts. Cross-reference with the SQL query above to build a live picture of your pool's IMG2 coverage.
+  </Card>
+</CardGroup>
+
+<Note>
+  IMG2 bucket assignment can change as `chatgpt.com` adjusts its rollout. Re-run the SQL query daily and re-rank accounts accordingly.
+</Note>

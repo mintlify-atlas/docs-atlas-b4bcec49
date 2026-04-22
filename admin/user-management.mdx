@@ -1,0 +1,89 @@
+---
+title: "User and group management in gpt2api admin"
+description: "Manage users, roles, credit adjustments, and group billing multipliers in the gpt2api admin panel to control access and pricing across your gateway."
+---
+
+User and group management gives administrators full control over who can access the gateway, what they pay, and how much credit they hold. Navigate to **Admin → User Management** (`/admin/users`) to start. Group configuration lives at **Admin → User Groups** (`/admin/groups`), and the credit ledger is at **Admin → Credits** (`/admin/credits`).
+
+## User operations
+
+The user list supports the following actions from the row context menu or the detail panel:
+
+<CardGroup cols={2}>
+  <Card title="View detail" icon="eye">
+    Inspect a user's profile, current credit balance, group membership, role, account status, and registration metadata.
+  </Card>
+  <Card title="Edit role and status" icon="pencil">
+    Promote a user to `admin`, demote back to `user`, or toggle their account between active and disabled without deleting it.
+  </Card>
+  <Card title="Reset password" icon="lock">
+    Generate a new temporary password for the user. The user will be prompted to change it on next login if SMTP is configured.
+  </Card>
+  <Card title="Delete user" icon="trash">
+    Permanently removes the user account, their API keys, and their usage logs. Credit transaction history is retained for audit purposes.
+  </Card>
+</CardGroup>
+
+<Warning>
+  Deleting a user is irreversible. Their API keys are immediately invalidated, which will break any integrations using those keys. Consider disabling the account instead if you need to preserve access history.
+</Warning>
+
+## Credit adjustment
+
+Administrators can manually add or deduct credits for any user directly from the user detail panel.
+
+<Steps>
+  <Step title="Open the user detail panel">
+    Click the user row in the user list at `/admin/users` to open their detail panel.
+  </Step>
+  <Step title="Click Adjust Credits">
+    Select the **Adjust Credits** action. A dialog appears with fields for the amount and a reason.
+  </Step>
+  <Step title="Enter amount and reason">
+    Enter a positive integer to add credits or a negative integer to deduct. The reason field is required and is written to the credit transaction ledger for audit traceability.
+  </Step>
+  <Step title="Confirm">
+    Submit the adjustment. The user's balance updates immediately and the transaction appears in **Admin → Credits** (`/admin/credits`).
+  </Step>
+</Steps>
+
+<Note>
+  All manual credit adjustments are recorded in the audit log with the admin user's identity, the target user, the delta amount, and the supplied reason.
+</Note>
+
+## User groups and billing multipliers
+
+User groups let you apply a billing multiplier (the `ratio` field) to every request made by members of that group. The ratio scales the base model price before credits are deducted.
+
+| Group name | Ratio | Effective price |
+|------------|-------|-----------------|
+| Standard | `1.0` | Full list price |
+| VIP | `0.5` | 50% of list price |
+| Internal | `0` | Free (zero deduction) |
+| Channel | `1.5` | 150% of list price — use for reseller markup |
+
+To create a group, navigate to **Admin → User Groups** (`/admin/groups`) and click **New Group**. Set the group name and the `ratio` value. The ratio accepts decimal values and applies multiplicatively to the per-image price configured in **Admin → Model Configuration**.
+
+## Assigning users to groups
+
+Users can be assigned to a group from their detail panel in the user list:
+
+1. Open the user detail panel.
+2. Click **Edit**, then select the target group from the **Group** dropdown.
+3. Save. The new ratio takes effect on the user's next request.
+
+A user can belong to only one group at a time. Removing a user from all groups returns them to the default `ratio: 1.0` pricing.
+
+## Viewing credit logs per user
+
+The full credit ledger is at **Admin → Credits** (`/admin/credits`). Filter by user to see all transactions — both system-generated (from request billing) and manual adjustments — in chronological order. Each entry shows the delta, the running balance after the transaction, the source (request ID or admin action), and the timestamp.
+
+## Recharge orders
+
+Navigate to **Admin → Recharge Orders** (`/admin/recharges`) to view all purchase orders across all users. Each order shows the package purchased, the amount paid, the payment status, the EPay order reference, and the timestamp.
+
+If the EPay callback fails to reach gpt2api (network issues, misconfigured webhook URL), the order will remain in `pending` status even after the user has paid. Use the **Force mark as paid** action on the order row to manually credit the user and close the order.
+
+<Warning>
+  Force-marking an order as paid bypasses payment verification. Only use this action after independently confirming payment in your EPay merchant dashboard.
+</Warning>

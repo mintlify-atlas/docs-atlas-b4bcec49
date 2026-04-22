@@ -1,0 +1,141 @@
+---
+title: "Security configuration for gpt2api"
+description: "Configure JWT signing, AES-256-GCM encryption for stored account tokens, bcrypt password hashing, and CORS origins to secure your gpt2api deployment."
+---
+
+gpt2api has three layers of cryptographic configuration: JWT tokens for user authentication, AES-256-GCM encryption for account credentials stored at rest, and bcrypt for user password hashing. All three must be configured with strong, unique secrets before any production deployment.
+
+<Warning>
+  The default values for `jwt.secret` and `crypto.aes_key` in `config.example.yaml` are public placeholders. Any deployment running with these defaults is insecure. Generate new values before exposing the service to any network.
+</Warning>
+
+## JWT
+
+JSON Web Tokens are used to authenticate users to the admin UI and the user dashboard. All `/api/*` routes (except login and registration) require a valid JWT.
+
+<ParamField body="jwt.secret" type="string" required>
+  The HMAC signing key for all JWT tokens. Must be at least 32 characters. All active user sessions are invalidated immediately if this value changes, because existing tokens will fail signature verification.
+
+  Generate a secure value:
+
+  ```bash
+  openssl rand -base64 48 | tr -d '=/+' | cut -c1-48
+  ```
+
+  Default: `CHANGE_ME_TO_RANDOM_32_BYTES_SECRET` (**insecure placeholder**)
+
+  Environment variable override: `GPT2API_JWT_SECRET`
+</ParamField>
+
+<ParamField body="jwt.access_ttl_sec" type="integer">
+  Lifetime of an access token in seconds. Access tokens are short-lived and included in every authenticated API request. After expiry, the client must use the refresh token to obtain a new access token.
+
+  Default: `86400` (24 hours)
+</ParamField>
+
+<ParamField body="jwt.refresh_ttl_sec" type="integer">
+  Lifetime of a refresh token in seconds. Refresh tokens are longer-lived and stored by the client to obtain new access tokens without requiring re-login.
+
+  Default: `2592000` (30 days)
+</ParamField>
+
+<ParamField body="jwt.issuer" type="string">
+  The `iss` claim embedded in every JWT. Used to validate that a token was issued by this service. You can leave this as the default unless you are running multiple gpt2api instances and want to distinguish their tokens.
+
+  Default: `gpt2api`
+</ParamField>
+
+## Crypto
+
+The `crypto` section controls at-rest encryption of sensitive account data. Imported account tokens (AT, cookies, refresh tokens) are encrypted before being written to MySQL and decrypted on the fly when the scheduler needs them.
+
+<ParamField body="crypto.aes_key" type="string" required>
+  AES-256-GCM encryption key, encoded as exactly 64 lowercase hexadecimal characters (representing 32 bytes). This key encrypts all account AT tokens, session cookies, and refresh tokens stored in the database.
+
+  Generate a secure value:
+
+  ```bash
+  openssl rand -hex 32
+  ```
+
+  **Important:** If you change this key after accounts have been imported, every stored token becomes unreadable. You will need to delete and re-import all accounts. Treat this key like a root credential: store it in a secrets manager and never commit it to version control.
+
+  Default: `CHANGE_ME_TO_64_HEX_CHARS_AES_256_KEY_000000000000000000000000` (**insecure placeholder**)
+
+  Environment variable override: `GPT2API_CRYPTO_AES_KEY`
+</ParamField>
+
+## Security
+
+The `security` section controls password hashing and allowed browser origins for the API.
+
+<ParamField body="security.bcrypt_cost" type="integer">
+  bcrypt work factor used when hashing user passwords. Higher values increase the time required to hash a password (and therefore to brute-force one). The bcrypt cost is exponential: cost 11 takes roughly twice as long as cost 10. On modern hardware, cost 10 produces a hash in approximately 100ms, which is acceptable for a login endpoint.
+
+  Accepted range: 4–31 (bcrypt library limits). Values below 10 are not recommended for production.
+
+  Default: `10`
+</ParamField>
+
+<ParamField body="security.cors_origins" type="array">
+  List of origins that the server includes in `Access-Control-Allow-Origin` responses. The Vue 3 frontend runs on a different port during development (`5173` or `5174`), so both are included in the example config. In production, replace these with your actual frontend domain.
+
+  ```yaml
+  security:
+    cors_origins:
+      - "https://app.example.com"
+  ```
+
+  Default:
+  ```yaml
+  - "http://localhost:5173"
+  - "http://localhost:5174"
+  ```
+</ParamField>
+
+## Production security checklist
+
+Follow these practices before exposing gpt2api to the internet:
+
+**Secrets**
+
+- Generate new `JWT_SECRET` and `CRYPTO_AES_KEY` values using `openssl rand` (see commands above).
+- Store secrets in a secrets manager (Vault, AWS Secrets Manager, Docker secrets) rather than in plaintext `.env` files on disk.
+- Rotate `JWT_SECRET` on a schedule. Plan for forced re-login of all users when you do.
+
+**Network**
+
+- Terminate TLS at a reverse proxy (Nginx or Traefik) in front of gpt2api. Never run the gateway on plain HTTP in production.
+- Restrict the admin UI (`/api/admin/*`) to known IP ranges at the reverse proxy or firewall level. The admin routes carry `audit.Middleware` but IP restriction adds a defense-in-depth layer.
+- Disable MySQL and Redis external port exposure once the stack is running — they should only be reachable from within the Docker network.
+
+**Defaults**
+
+- Change the default admin credentials (`admin@example.com` / `admin123`) immediately after first login.
+- Set `BACKUP_ALLOW_RESTORE=false` (the default) and only enable it temporarily when performing a database restore. The restore endpoint overwrites the entire database.
+
+**Backups**
+
+- Verify that `BACKUP_RETENTION` is set to a value that fits your storage budget and recovery objectives.
+- Test your restore procedure before you need it. Enable `BACKUP_ALLOW_RESTORE=true`, restore from a backup, verify the data, then disable it again.
+
+```yaml
+# Minimal production-secure config (secrets injected via env vars)
+jwt:
+  secret: ""            # set via GPT2API_JWT_SECRET
+  access_ttl_sec: 86400
+  refresh_ttl_sec: 2592000
+  issuer: "gpt2api"
+
+crypto:
+  aes_key: ""           # set via GPT2API_CRYPTO_AES_KEY
+
+security:
+  bcrypt_cost: 10
+  cors_origins:
+    - "https://app.example.com"
+```
+
+<Tip>
+  If you are running multiple gpt2api replicas behind a load balancer, all replicas must share the same `JWT_SECRET` and `CRYPTO_AES_KEY`. Tokens signed by one replica must be verifiable by any other replica, and account tokens encrypted by one replica must be decryptable by any other.
+</Tip>

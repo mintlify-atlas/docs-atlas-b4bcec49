@@ -1,0 +1,71 @@
+---
+title: "API reference overview for gpt2api endpoints"
+description: "gpt2api exposes a fully OpenAI-compatible REST API. Covers the base URL, all available endpoints, error envelope format, common error codes, and SDK usage."
+---
+
+gpt2api provides a fully OpenAI-compatible REST API. You can point any OpenAI SDK or HTTP client at your deployed instance by changing the base URL — no other code changes needed.
+
+## Base URL
+
+```
+https://your-domain.com
+```
+
+All OpenAI-compatible endpoints are served under `/v1`. Set this as the `base_url` in any OpenAI SDK:
+
+```python python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://your-domain.com/v1",
+    api_key="sk-xxx",
+)
+```
+
+## Available endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/v1/images/generations` | Generate images from text or reference images |
+| `POST` | `/v1/images/edits` | Edit images via multipart form upload |
+| `GET` | `/v1/images/tasks/:id` | Retrieve async image task status and results |
+| `POST` | `/v1/chat/completions` | Chat completions (image models supported) |
+| `GET` | `/v1/models` | List available models |
+| `GET` | `/p/img/:task_id/:idx` | Image proxy — no auth required, HMAC-signed URLs only |
+
+## Authentication
+
+All `/v1` endpoints require a Bearer token in the `Authorization` header:
+
+```
+Authorization: Bearer sk-xxx
+```
+
+API keys are created in Personal Center → API Keys. See [Authenticate API requests](/api/authentication) for details.
+
+## Error format
+
+Errors follow the OpenAI error envelope:
+
+```json
+{
+  "error": {
+    "code": "model_not_found",
+    "message": "Model \"unknown\" does not exist or is disabled.",
+    "type": "invalid_request_error"
+  }
+}
+```
+
+### Common error codes
+
+| Code | HTTP status | Meaning |
+|------|-------------|---------|
+| `missing_api_key` | 401 | No `Authorization` header provided |
+| `model_not_found` | 400 | Model slug not configured or disabled |
+| `model_not_allowed` | 403 | API key's model whitelist excludes this model |
+| `insufficient_balance` | 402 | Account credit balance too low |
+| `rate_limit_rpm` | 429 | Exceeded per-minute request limit for this key |
+| `upstream_error` | 502 | Upstream chatgpt.com returned an error |
+| `no_available_account` | 503 | No available account in the pool |
+| `rate_limited` | 503 | Upstream rate-limited; account cooling down |

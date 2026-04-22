@@ -1,0 +1,99 @@
+---
+title: "Managing the ChatGPT account pool"
+description: "How to import, monitor, and manage ChatGPT Plus and Team accounts in gpt2api's pool, including token formats, quota detection, and circuit-breaker behavior."
+---
+
+The account pool is the foundation of gpt2api. Every image generation request is fulfilled by borrowing one account from the pool, using it to call `chatgpt.com` on the caller's behalf, then returning it. The pool manages the full lifecycle of each account — token refresh, quota tracking, cooldown periods, and proxy binding — so that the upstream calls remain stable and your accounts stay healthy.
+
+## Import methods
+
+gpt2api supports four token formats. Import whichever form you have available:
+
+<CardGroup cols={2}>
+  <Card title="JSON (full session)" icon="file-code">
+    A full session export containing access token, refresh token, cookies, and device identifiers. Provides the most reliable long-term stability.
+  </Card>
+  <Card title="AT (access token)" icon="key">
+    A raw JWT access token. Shorter-lived (~1 hour); gpt2api will attempt to refresh using the stored refresh token if available.
+  </Card>
+  <Card title="RT (refresh token)" icon="rotate">
+    A refresh token only. gpt2api exchanges it for a fresh access token on first use and stores the result.
+  </Card>
+  <Card title="ST (session token)" icon="cookie">
+    A `__Secure-next-auth.session-token` cookie value extracted from the browser. Valid until the session expires.
+  </Card>
+</CardGroup>
+
+To import accounts, go to **Admin → GPT accounts**, click **Import**, paste one token per line (or upload a JSON array for full-session imports), and save. Accounts become available for scheduling immediately after import.
+
+## Account lifecycle
+
+Each account moves through the following states:
+
+<Steps>
+  <Step title="idle">
+    The account is available and within its `min_interval_sec` window. The scheduler will pick it for the next eligible request.
+  </Step>
+  <Step title="busy">
+    The account holds an active Redis lease. No other request will be dispatched to it until the lease is released (on completion or timeout).
+  </Step>
+  <Step title="cooldown">
+    The account received a 429 response from `chatgpt.com`. It will not be scheduled for `cooldown_429_sec` seconds (default 600). After the cooldown window elapses, the account returns to `idle` automatically.
+  </Step>
+  <Step title="warned / paused">
+    `chatgpt.com` returned a warning or policy page. The account is suspended for `warned_pause_hours` (default 24 hours) before automatic recovery.
+  </Step>
+  <Step title="error / banned">
+    Repeated failures or a definitive ban response. The account is taken offline and flagged for manual review in the admin dashboard.
+  </Step>
+</Steps>
+
+## Automatic token refresh
+
+gpt2api monitors token expiry for all accounts and refreshes access tokens before they expire:
+
+- Access tokens (AT) are short-lived JWT tokens. gpt2api re-exchanges the stored refresh token before the expiry timestamp.
+- Session tokens (ST) refresh via the `chatgpt.com` session API using the stored cookie.
+- Credentials are stored AES-256-GCM encrypted at rest using the `CRYPTO_AES_KEY` configured at startup.
+
+Use **Admin → GPT accounts → Refresh all** to force an immediate refresh sweep across all accounts.
+
+## Quota detection
+
+When an account is imported or manually probed, gpt2api calls `/backend-api/conversation/init` to read the `image_gen_remaining` counter from the upstream response. This is the daily image generation quota remaining on that account.
+
+- Accounts with zero remaining quota are automatically placed in cooldown until the quota resets (usually midnight Pacific).
+- Run **Admin → GPT accounts → Probe quota all** to refresh quota data across the entire pool without touching individual accounts.
+
+## Circuit breaker
+
+Three automatic protections prevent burned-out or flagged accounts from dragging down throughput:
+
+| Trigger | Behavior |
+|---------|----------|
+| `daily_usage_ratio` threshold exceeded | Account is taken offline when its daily image count exceeds `daily_usage_ratio × quota` (e.g., 60% by default). Protects against hitting the hard cap. |
+| Consecutive 429 responses | Account enters `cooldown` for `cooldown_429_sec` seconds. No requests are sent during this window. |
+| Warning or policy page | Account is paused for `warned_pause_hours` before automatic recovery. |
+
+All three thresholds are configured in `scheduler` section of `configs/config.yaml` and can be overridden at runtime via **Admin → System settings**.
+
+## Per-account proxy binding
+
+Every account **must** be bound to a proxy before it will be scheduled. This is a hard requirement, not an optional optimization.
+
+`chatgpt.com` applies joint risk controls across IP address, account identity, TLS fingerprint, and device fingerprint. Sharing a single proxy across multiple accounts causes the entire group to appear as a single "multi-account" operation, which triggers mass bans.
+
+<Warning>
+  Never bind more than one account to the same proxy. If you need to run 50 accounts, you need 50 distinct proxy endpoints. See [Proxy pool and per-account binding](/features/proxy-pool) for details.
+</Warning>
+
+## Admin dashboard operations
+
+| Operation | Location | Description |
+|-----------|----------|-------------|
+| Import accounts | Admin → GPT accounts → Import | Paste AT / RT / ST tokens or upload a JSON session array |
+| Refresh all | Admin → GPT accounts → Refresh all | Force token refresh sweep across all accounts |
+| Probe quota all | Admin → GPT accounts → Probe quota all | Re-check `image_gen_remaining` for every account |
+| Bind proxy | Account row → Edit | Assign a specific proxy to an account |
+| Bulk delete | Select rows → Delete | Remove multiple accounts at once |
+| View cooldown status | Account list | `status` column shows `idle`, `busy`, `cooldown`, `warned`, `banned` |

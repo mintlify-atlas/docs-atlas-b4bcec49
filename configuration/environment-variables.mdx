@@ -1,0 +1,157 @@
+---
+title: "Environment variables reference"
+description: "Complete reference for all environment variables in gpt2api's .env file, including required secrets, database credentials, and runtime tuning options."
+---
+
+The Docker Compose deployment reads environment variables from `deploy/.env`. These variables override corresponding fields in `configs/config.yaml` using the `GPT2API_*` naming pattern, plus a small set of Docker-specific variables used by MySQL's container image directly. Start by copying the example file:
+
+```bash
+cp deploy/.env.example deploy/.env
+```
+
+Then edit the file to set your secrets before starting the stack. The variables below marked **Required** have insecure placeholder defaults that must be changed before any production use.
+
+<Warning>
+  Never run in production with the default placeholder values. The `JWT_SECRET` and `CRYPTO_AES_KEY` defaults are publicly visible in the repository. Any deployment using them is trivially compromised.
+</Warning>
+
+## Generating secrets
+
+Run these commands to generate cryptographically secure values for the two most critical variables:
+
+```bash
+# CRYPTO_AES_KEY — exactly 64 hex characters (32-byte AES-256 key)
+openssl rand -hex 32
+
+# JWT_SECRET — at least 32 random characters
+openssl rand -base64 48 | tr -d '=/+' | cut -c1-48
+```
+
+## Security
+
+<ParamField body="JWT_SECRET" type="string" required>
+  Signing key for all JWT access and refresh tokens. Must be at least 32 characters. All active sessions are invalidated if this value changes, so treat rotation as a breaking operation that requires users to re-login.
+
+  Default: `please_change_to_a_32_character_random_string_abcdef` (**insecure placeholder**)
+</ParamField>
+
+<ParamField body="CRYPTO_AES_KEY" type="string" required>
+  AES-256-GCM encryption key for account tokens (AT, cookies) stored in the database. Must be exactly 64 hexadecimal characters (representing 32 bytes). If you change this value after accounts have been imported, all stored tokens become unreadable and you must re-import your accounts.
+
+  Default: `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef` (**insecure placeholder**)
+</ParamField>
+
+## MySQL
+
+These variables are consumed both by the MySQL container image (to initialize the database) and by the gpt2api server (to build the DSN connection string).
+
+<ParamField body="MYSQL_ROOT_PASSWORD" type="string" required>
+  Root password for the MySQL container. Used only during initial container creation. Should be a strong, unique password.
+
+  Default: `please_change_me_root` (**insecure placeholder**)
+</ParamField>
+
+<ParamField body="MYSQL_USER" type="string">
+  Application database user. gpt2api connects with this user for all business operations.
+
+  Default: `gpt2api`
+</ParamField>
+
+<ParamField body="MYSQL_PASSWORD" type="string" required>
+  Password for `MYSQL_USER`. Must be changed from the default for any internet-facing deployment.
+
+  Default: `please_change_me` (**insecure placeholder**)
+</ParamField>
+
+<ParamField body="MYSQL_DATABASE" type="string">
+  Name of the database created on first container startup. Goose migrations run against this database automatically at server start.
+
+  Default: `gpt2api`
+</ParamField>
+
+<ParamField body="MYSQL_PORT" type="number">
+  Host port that MySQL listens on. Change this if port 3306 is already in use on your server.
+
+  Default: `3306`
+</ParamField>
+
+## Redis
+
+<ParamField body="REDIS_PORT" type="number">
+  Host port that Redis listens on. Change this if port 6379 is already in use on your server.
+
+  Default: `6379`
+</ParamField>
+
+## Server
+
+<ParamField body="HTTP_PORT" type="number">
+  Host port that the gpt2api HTTP server listens on. This port serves both the OpenAI-compatible API (`/v1/*`) and the admin UI.
+
+  Default: `8080`
+</ParamField>
+
+<ParamField body="GPT2API_APP_LISTEN" type="string">
+  Override the server's bind address inside the container. Change only if you need to bind to a specific interface. Uses Go's `net.Listen` format.
+
+  Default: `:8080`
+</ParamField>
+
+<ParamField body="GPT2API_APP_BASE_URL" type="string">
+  The public-facing base URL of your deployment. Used to construct HMAC-signed image proxy URLs returned to clients. Set this to your domain or public IP — for example, `https://api.example.com`.
+
+  Default: `http://localhost:8080`
+</ParamField>
+
+<ParamField body="GPT2API_APP_ENV" type="string">
+  Runtime environment. Set to `prod` in production to enable production-mode logging and disable debug endpoints.
+
+  Accepted values: `dev`, `prod`
+
+  Default: `dev`
+</ParamField>
+
+## Backup
+
+<ParamField body="BACKUP_RETENTION" type="number">
+  Number of most recent database backups to keep. Older backups are automatically pruned after each new backup. Set to `0` to disable automatic pruning entirely.
+
+  Default: `30`
+</ParamField>
+
+<ParamField body="BACKUP_ALLOW_RESTORE" type="boolean">
+  Whether the database restore endpoint (`POST /api/admin/backup/restore`) is enabled. This endpoint is extremely dangerous — it overwrites the entire database with a backup file. Keep this `false` in production at all times. Enable it temporarily only when you need to perform a restore, then immediately set it back to `false` and restart the container.
+
+  Default: `false`
+</ParamField>
+
+## Complete example
+
+```env
+# ---- MySQL ----
+MYSQL_ROOT_PASSWORD=your_strong_root_password_here
+MYSQL_USER=gpt2api
+MYSQL_PASSWORD=your_strong_app_password_here
+MYSQL_DATABASE=gpt2api
+MYSQL_PORT=3306
+
+# ---- Redis ----
+REDIS_PORT=6379
+
+# ---- Server ----
+HTTP_PORT=8080
+GPT2API_APP_BASE_URL=https://api.example.com
+GPT2API_APP_ENV=prod
+
+# ---- Security ----
+JWT_SECRET=<output-of-openssl-rand-base64-48-tr-d-etc>
+CRYPTO_AES_KEY=<output-of-openssl-rand-hex-32>
+
+# ---- Backup ----
+BACKUP_RETENTION=30
+BACKUP_ALLOW_RESTORE=false
+```
+
+<Note>
+  Environment variables set in `.env` map to `configs/config.yaml` fields using the `GPT2API_<SECTION>_<FIELD>` pattern. See [Configuration overview](/configuration/overview) for the full mapping table and all available config fields.
+</Note>

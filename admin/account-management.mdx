@@ -1,0 +1,77 @@
+---
+title: "GPT account pool management in gpt2api admin"
+description: "How to import, configure, and monitor ChatGPT accounts in the gpt2api admin dashboard account pool, including proxy binding and status indicators."
+---
+
+The GPT account pool is the core resource that powers every image generation request. Each account in the pool is leased by the scheduler for the duration of a single request, then released — preventing concurrent use of the same account and reducing the risk of rate-limiting or bans. Navigate to **Admin → GPT Account Pool** (`/admin/accounts`) to manage the pool.
+
+## Importing accounts
+
+gpt2api supports four token formats. Choose the method that matches what you can export from your ChatGPT session.
+
+<Steps>
+  <Step title="JSON session import">
+    Paste a full JSON object containing your account's cookies and tokens (the complete browser session export). This is the most complete format and sets up the account with the highest fidelity fingerprint.
+  </Step>
+  <Step title="AT (access token) import">
+    Paste a raw access token string beginning with `eyJ`. The system stores it encrypted with AES-256-GCM and uses it directly for API requests.
+  </Step>
+  <Step title="RT (refresh token) import">
+    Paste a refresh token. gpt2api will automatically exchange it for a fresh access token and schedule subsequent refreshes before expiry.
+  </Step>
+  <Step title="ST (session token) import">
+    Paste a `__Secure-next-auth.session-token` cookie value. The gateway derives an access token from the session token on first use.
+  </Step>
+  <Step title="Batch import via text area">
+    Switch to the batch import tab and paste multiple tokens — one per line — in any of the above formats. The importer auto-detects the format for each line.
+  </Step>
+</Steps>
+
+## Binding a proxy
+
+After importing accounts, bind a proxy to each one before enabling them for production traffic.
+
+<Warning>
+  Every account must be bound to a dedicated proxy. ChatGPT enforces joint risk scoring across IP address, account identity, TLS fingerprint, and device fingerprint. Sharing one proxy across multiple accounts causes the gateway to treat them as a single "multi-account" cluster, dramatically increasing ban risk.
+</Warning>
+
+To bind a proxy: open the account detail panel, click **Bind Proxy**, and select a proxy from the list. Only proxies with a passing health score are shown by default.
+
+## Bulk operations
+
+Three bulk actions are available from the account list toolbar:
+
+| Operation | What it does |
+|-----------|--------------|
+| **Refresh All** | Re-acquires access tokens for every account in the pool. Run this after a batch import of RT or ST tokens, or whenever you see widespread `401` errors in the logs. |
+| **Probe Quota All** | Sends a lightweight probe to each account to check how many `image_gen` credits remain for the current billing period. Results are written back to the `quota_remaining` field. |
+| **Bulk delete** | Permanently removes the selected accounts and their associated credentials from the database. |
+
+## Account status indicators
+
+The status column uses color coding to communicate the current state of each account at a glance:
+
+| Color | Status | Meaning |
+|-------|--------|---------|
+| Green | Idle | Account is available and within all thresholds. The scheduler will assign it to the next eligible request. |
+| Yellow | Busy | Account currently holds an active lease for an in-flight request. |
+| Orange | Error / cooldown | Account received a `429` response or triggered a risk control signal. It is cooling down for the configured `cooldown_429_sec` duration before returning to idle. |
+| Red | Banned | Account has been flagged by ChatGPT's risk control system. Manual review and re-import are required. |
+
+## Auto-refresh toggle
+
+Enable the **Auto-refresh** toggle on an account to have gpt2api proactively renew its access token before it expires. This is recommended for all RT and ST accounts, where the underlying token has a bounded lifetime.
+
+<Note>
+  Auto-refresh runs on a background scheduler. The refresh interval is derived from the token's `exp` claim minus a configurable buffer. No manual intervention is needed as long as the refresh token itself remains valid.
+</Note>
+
+## Per-account detail panel
+
+Click any account row to open the detail panel. Fields available at the per-account level:
+
+- **Quota remaining** — image generation credits left for the current billing period, populated after a probe.
+- **Last used** — timestamp of the most recent request lease.
+- **Error count** — cumulative count of failed requests since the account was imported or last reset.
+- **Bound proxy** — the proxy currently assigned to this account, with its health score.
+- **IMG2 hit rate** — proportion of recent successful requests that returned two high-resolution images (IMG2 pipeline), derived from `image_tasks`.

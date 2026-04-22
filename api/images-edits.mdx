@@ -1,0 +1,130 @@
+---
+title: "POST /v1/images/edits — edit images via upload"
+description: "POST /v1/images/edits accepts multipart/form-data image uploads with a prompt. Supports up to 4 reference images per call. Returns HMAC-signed proxy URLs."
+---
+
+The `/v1/images/edits` endpoint accepts `multipart/form-data` uploads. Use it when you want to supply reference images as files rather than URLs or base64 strings. Under the hood it runs the same pipeline as [`POST /v1/images/generations`](/api/images-generations) with `reference_images` — the two endpoints are interchangeable depending on how your client handles file data.
+
+## Request
+
+**`POST /v1/images/edits`**
+
+**Authorization:** `Bearer sk-xxx`
+
+**Content-Type:** `multipart/form-data`
+
+### Form fields
+
+<ParamField body="image" type="file" required>
+  Primary reference image. Maximum 20 MB. Accepted formats: JPEG, PNG, WEBP, GIF.
+</ParamField>
+
+<ParamField body="image[]" type="file">
+  Additional reference images. Repeat this field for each extra image. Up to 4 images total (including the primary `image` field).
+</ParamField>
+
+<ParamField body="mask" type="file">
+  Optional mask image. Transparent regions indicate areas to edit. Treated as an additional reference image — the upstream pipeline does not currently distinguish mask from reference.
+</ParamField>
+
+<ParamField body="prompt" type="string" required>
+  Edit instruction describing the desired transformation.
+</ParamField>
+
+<ParamField body="model" type="string" default="gpt-image-2">
+  Model slug. Must be an image model configured by your admin.
+</ParamField>
+
+<ParamField body="n" type="integer" default="1">
+  Number of output images. Clamped to 1–4.
+</ParamField>
+
+<ParamField body="size" type="string" default="1024x1024">
+  Output image dimensions. Accepted values: `1024x1024`, `1792x1024`, `1024x1792`.
+</ParamField>
+
+## Response
+
+The response schema is identical to [`POST /v1/images/generations`](/api/images-generations):
+
+- `created` — Unix timestamp
+- `data[]` — array of image objects with `url` (HMAC-signed proxy) and `file_id`
+- `task_id` — task identifier
+- `is_preview` — `true` if the IMG2 pipeline was not reached
+
+## Examples
+
+<CodeGroup>
+
+```bash curl
+curl https://your-domain.com/v1/images/edits \
+  -H "Authorization: Bearer sk-xxx" \
+  -F "image=@reference.jpg" \
+  -F "prompt=transform into cyberpunk style" \
+  -F "model=gpt-image-2" \
+  -F "n=1" \
+  -F "size=1024x1024"
+```
+
+```python Python
+import httpx
+
+with open("reference.jpg", "rb") as f:
+    response = httpx.post(
+        "https://your-domain.com/v1/images/edits",
+        headers={"Authorization": "Bearer sk-xxx"},
+        data={
+            "prompt": "transform into cyberpunk style",
+            "model": "gpt-image-2",
+            "n": "1",
+            "size": "1024x1024",
+        },
+        files={"image": ("reference.jpg", f, "image/jpeg")},
+    )
+
+result = response.json()
+print(result["data"][0]["url"])
+```
+
+</CodeGroup>
+
+### Multiple reference images
+
+<CodeGroup>
+
+```bash curl
+curl https://your-domain.com/v1/images/edits \
+  -H "Authorization: Bearer sk-xxx" \
+  -F "image=@photo1.jpg" \
+  -F "image[]=@photo2.jpg" \
+  -F "prompt=merge these two photos into a watercolor painting" \
+  -F "model=gpt-image-2" \
+  -F "n=1"
+```
+
+```python Python
+import httpx
+
+with open("photo1.jpg", "rb") as f1, open("photo2.jpg", "rb") as f2:
+    response = httpx.post(
+        "https://your-domain.com/v1/images/edits",
+        headers={"Authorization": "Bearer sk-xxx"},
+        data={
+            "prompt": "merge these two photos into a watercolor painting",
+            "model": "gpt-image-2",
+            "n": "1",
+        },
+        files=[
+            ("image", ("photo1.jpg", f1, "image/jpeg")),
+            ("image[]", ("photo2.jpg", f2, "image/jpeg")),
+        ],
+    )
+
+print(response.json()["data"][0]["url"])
+```
+
+</CodeGroup>
+
+<Note>
+  `/v1/images/edits` and `/v1/images/generations` with `reference_images` call the same upstream pipeline. Use whichever matches your client's capabilities — multipart upload or JSON with URLs/base64.
+</Note>

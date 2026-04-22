@@ -1,0 +1,130 @@
+{
+  "projectType": "saas",
+  "projectName": "gpt2api",
+  "projectDescription": "A self-hosted OpenAI-compatible SaaS gateway that reverse-engineers chatgpt.com to expose GPT-Image-2 generation with multi-account pooling, distributed scheduling, credit billing, and a full admin dashboard.",
+  "theme": "luma",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "architecture"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/overview",
+              "configuration/environment-variables",
+              "configuration/scheduler",
+              "configuration/security"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/image-generation",
+              "features/img2-gray-bucket",
+              "features/account-pool",
+              "features/proxy-pool",
+              "features/billing-credits"
+            ]
+          },
+          {
+            "group": "Admin Guide",
+            "pages": [
+              "admin/dashboard",
+              "admin/account-management",
+              "admin/user-management",
+              "admin/monitoring"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/docker",
+              "deployment/scaling",
+              "deployment/backup"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview",
+              "api/authentication"
+            ]
+          },
+          {
+            "group": "Image Endpoints",
+            "pages": [
+              "api/images-generations",
+              "api/images-edits",
+              "api/images-tasks"
+            ]
+          },
+          {
+            "group": "Other Endpoints",
+            "pages": [
+              "api/chat-completions",
+              "api/models"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "OpenAI-compatible API gateway (chatgpt.com reverse engineering)",
+    "GPT-Image-2 support with IMG2 gray-bucket hit detection and multi-image aggregation",
+    "Multi-account pool with AT/RT/ST/JSON import, auto-refresh, and circuit breaker",
+    "Per-account proxy binding (HTTP/SOCKS5) with health scoring",
+    "Redis-based distributed scheduler with min_interval, daily quota, and 429 cooldown",
+    "Credit wallet with pre-deduct/settle billing and EPay recharge integration",
+    "HMAC-signed image proxy to bypass chatgpt.com CDN anti-hotlinking",
+    "Vue 3 admin dashboard with RBAC, audit logging, and database backup/restore",
+    "RPM/TPM/daily quota/IP whitelist/model whitelist per API key",
+    "Horizontal scaling via Redis distributed locks"
+  ],
+  "publicApiSurface": [
+    "POST /v1/images/generations",
+    "POST /v1/images/edits",
+    "GET /v1/images/tasks/:id",
+    "POST /v1/chat/completions",
+    "GET /v1/models",
+    "GET /p/img/:task_id/:idx",
+    "POST /api/auth/register",
+    "POST /api/auth/login",
+    "POST /api/auth/refresh",
+    "GET /api/me",
+    "POST /api/keys",
+    "GET /api/keys",
+    "PATCH /api/keys/:id",
+    "DELETE /api/keys/:id",
+    "GET /api/me/usage/logs",
+    "GET /api/me/usage/stats",
+    "GET /api/me/images/tasks",
+    "POST /api/me/playground/image",
+    "POST /api/me/playground/image-edit",
+    "GET /api/admin/accounts",
+    "POST /api/admin/accounts/import",
+    "GET /api/admin/proxies",
+    "POST /api/admin/proxies/import",
+    "GET /api/admin/users",
+    "GET /api/admin/usage/stats",
+    "GET /api/admin/audit/logs",
+    "POST /api/admin/system/backup"
+  ]
+}

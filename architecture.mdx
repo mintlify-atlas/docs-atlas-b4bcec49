@@ -1,0 +1,136 @@
+---
+title: "gpt2api architecture overview"
+description: "Learn how gpt2api's Gin router, account scheduler, ChatGPT client, and image proxy work together to handle image generation requests end to end."
+---
+
+gpt2api sits between your downstream clients and `chatgpt.com`. An incoming OpenAI-compatible request flows through API key validation, credit pre-deduction, and account scheduling before the actual ChatGPT call is made. Images returned by `chatgpt.com` are re-signed and proxied so clients never need a direct connection to the upstream CDN.
+
+## Components
+
+<CardGroup cols={2}>
+  <Card title="Gin router" icon="server">
+    The HTTP entry point built on Go's Gin framework. It mounts the OpenAI-compatible `/v1/*` routes, the internal `/api/*` admin and user management routes, and the image proxy at `/p/img/:task/:idx`. Global middleware handles request IDs, CORS, access logging, and panic recovery.
+  </Card>
+  <Card title="Auth and API key middleware" icon="users">
+    Two authentication paths exist: JWT for the admin UI and user dashboard (`/api/*`), and `sk-` API keys for the OpenAI-compatible gateway (`/v1/*`). Keys support per-key RPM/TPM limits, daily quotas, IP allowlists, and model allowlists, all enforced before any upstream call is made.
+  </Card>
+  <Card title="Billing" icon="coins">
+    Credits are pre-deducted when a request arrives and settled (adjusted for actual usage) when it completes. Group multipliers let you charge VIP users at different rates than internal or channel accounts. All credit movements are written to an audit trail.
+  </Card>
+  <Card title="Account scheduler" icon="rocket">
+    The core of gpt2api's anti-ban strategy. It selects an idle account from the pool that satisfies `min_interval_sec`, acquires a Redis distributed lock (a lease), and holds it for the duration of the request. One account handles at most one request at a time. Circuit breakers fire on quota exhaustion, repeated 429s, or warning pages from `chatgpt.com`.
+  </Card>
+  <Card title="ChatGPT client" icon="code">
+    Calls `chatgpt.com` using `utls` for TLS fingerprinting (mimicking Chrome/Edge 143) and the full two-step sentinel protocol: `/chat-requirements` → `prepare` + `finalize` to exchange a `conduit_token`, then `/f/conversation` for the actual generation via SSE. All `oai-*` and `Sec-Ch-Ua-*` header fingerprints are replicated.
+  </Card>
+  <Card title="Image proxy" icon="image">
+    Generated images are served through gpt2api's own proxy at `/p/img/:task/:idx` with HMAC signatures and expiry timestamps. This bypasses `chatgpt.com`'s `estuary/content` CDN hotlink protection, letting clients embed image URLs directly in `<img>` tags without needing any credentials.
+  </Card>
+</CardGroup>
+
+## System diagram
+
+The following describes the full component topology:
+
+```
+┌─────────────────────────────────────┐
+│  Downstream clients                 │
+│  OpenAI SDK / curl / your app       │
+└──────────────────┬──────────────────┘
+                   │ Bearer sk-xxx
+                   ▼
+┌─────────────────────────────────────────────────────┐
+│  gpt2api Server :8080                               │
+│                                                     │
+│  Gin Router  (/v1/* · /api/* · /p/img/*)            │
+│       │                                             │
+│  Auth / APIKey  ──  RPM · TPM · IP allowlist        │
+│       │                                             │
+│  Billing  ──  credit pre-deduct · group multiplier  │
+│       │                                             │
+│  Scheduler  ──  Redis lease · min_interval · 熔断   │
+│       │                │                            │
+│  Account pool    Proxy pool    Model config         │
+│       │                                             │
+│  ChatGPT client  (utls · sentinel v2 · SSE)         │
+│       │                                             │
+│  Image proxy  (/p/img/:task/:idx · HMAC sig)        │
+└─────────────┬───────────────────────────────────────┘
+              │                    ▲
+              ▼                    │ signed image URLs
+     chatgpt.com                  │
+     /chat-requirements           └──── downstream clients
+     /f/conversation
+     estuary/content (CDN)
+
+     MySQL 8.0          Redis 7
+     users · accounts   distributed locks
+     audit · billing    rate limiting
+     image_tasks        token buckets
+```
+
+## Data flow: image generation request
+
+This walkthrough traces a single `POST /v1/images/generations` call from arrival to response.
+
+<Steps>
+  <Step title="Request arrives at the Gin router">
+    Your client sends `POST /v1/images/generations` with `Authorization: Bearer sk-xxx`. The router applies global middleware (request ID, CORS, access log) and routes to the images handler.
+  </Step>
+  <Step title="API key validation and rate limiting">
+    The `apikey.Middleware` looks up the `sk-` key in MySQL, checks that it's active, and enforces per-key limits: RPM (requests per minute), TPM (tokens per minute), daily quota, IP allowlist, and model allowlist. Requests that fail any check are rejected immediately with a 429 or 403.
+  </Step>
+  <Step title="Credit pre-deduction">
+    The billing layer calculates the estimated cost for the requested model and image count (based on the model's per-image price × group multiplier) and deducts it from the user's credit wallet. If the wallet balance is insufficient, the request is rejected before any upstream work is done.
+  </Step>
+  <Step title="Account scheduling">
+    The scheduler scans the account pool for an account that is `idle`, has not been used within `min_interval_sec`, has not hit its `daily_usage_ratio` threshold, and is not in a 429 cooldown. It acquires a Redis distributed lock for the selected account (with a TTL of `lock_ttl_sec`) to guarantee exclusive use for the duration of the request.
+  </Step>
+  <Step title="Upstream call to chatgpt.com">
+    The ChatGPT client opens a TLS connection to `chatgpt.com` through the account's bound proxy, using `utls` to present a Chrome/Edge 143 TLS fingerprint. It then runs the two-step sentinel exchange:
+    1. `GET /backend-api/sentinel/chat-requirements` to fetch a PoW challenge and Turnstile token
+    2. `POST /backend-api/sentinel/prepare` + `finalize` to obtain a `conduit_token`
+    3. `POST /f/conversation` to start image generation, reading the SSE stream
+  </Step>
+  <Step title="IMG2 detection and retry">
+    The SSE stream is parsed for tool messages containing `fids` and `sids` (file and session IDs for the generated images). If the response is `preview_only` (the account is not in the IMG2 cohort), the client retries up to 3 times within the same conversation to attempt a full-quality IMG2 result. When the account *is* in IMG2, two high-resolution images are returned directly from the first SSE message.
+  </Step>
+  <Step title="Image signing and proxying">
+    The raw `chatgpt.com` image URLs (`estuary/content/...`) are not returned to the client. Instead, gpt2api generates HMAC-signed proxy URLs of the form:
+
+    ```
+    https://your-domain.com/p/img/<task_id>/<idx>?exp=<timestamp>&sig=<hmac>
+    ```
+
+    When a client later fetches one of these URLs, gpt2api validates the signature, fetches the image from `chatgpt.com` (with the account's session credentials), and streams it back. This bypasses the CDN's hotlink protection entirely.
+  </Step>
+  <Step title="Settlement and cleanup">
+    After images are returned, the billing layer settles the final cost (adjusting the pre-deduction if the actual output differed), writes a record to `usage_logs` and `image_tasks`, releases the Redis account lease, and updates the account's last-used timestamp and quota counters.
+  </Step>
+</Steps>
+
+## Persistence layer
+
+| Store | Purpose | Key tables / structures |
+|-------|---------|------------------------|
+| **MySQL 8.0** | Primary data store | `users`, `api_keys`, `gpt_accounts`, `proxies`, `image_tasks`, `usage_logs`, `credit_logs`, `admin_audit_logs`, `backups` |
+| **Redis 7** | Ephemeral coordination | Account lease locks, RPM/TPM token buckets, scheduler state |
+
+MySQL is accessed via `sqlx` with a connection pool (`max_open_conns` defaults to 100 in dev, recommended 500+ in production). Redis pool size should also be 500+ in production to handle the volume of distributed lock operations.
+
+## Security model
+
+- **Account tokens** (AT, cookies) are stored encrypted with AES-256-GCM using the key in `CRYPTO_AES_KEY`.
+- **Admin write operations** are automatically recorded to `admin_audit_logs` by the `audit.Middleware` applied to all `POST`, `PUT`, `PATCH`, and `DELETE` routes under `/api/admin/`.
+- **High-risk operations** (database restore, deleting backups) require an `X-Admin-Confirm: <password>` header in addition to admin JWT authentication.
+- **Database restore** is disabled by default (`BACKUP_ALLOW_RESTORE=false`) and must be explicitly enabled and then re-disabled after use.
+
+## Horizontal scaling
+
+gpt2api is stateless at the application layer. To run multiple replicas:
+
+```bash
+docker compose up -d --scale server=3
+```
+
+Place an Nginx or Traefik reverse proxy in front. Redis distributed locks are shared across all replicas automatically. MySQL and the shared `backups` volume should use a network-accessible backing store (managed database service or shared NFS/S3 mount). See [Scaling](/deployment/scaling) for a detailed walkthrough.

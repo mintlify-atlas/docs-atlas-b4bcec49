@@ -1,0 +1,72 @@
+---
+title: "Admin dashboard overview for gpt2api gateway"
+description: "Overview of gpt2api's admin dashboard covering the Personal Center and Admin Management sections with all available pages and their paths."
+---
+
+The gpt2api dashboard is divided into two distinct menu sections: **Personal Center**, which serves individual users managing their own keys, credits, and usage; and **Admin Management**, which is restricted to administrators and governs the entire gateway — accounts, proxies, models, billing, audits, and system configuration. Both sections are accessible from the left-side navigation panel after login.
+
+## Personal Center
+
+The Personal Center gives each user full visibility and control over their own activity, API keys, and billing without requiring admin privileges.
+
+<CardGroup cols={2}>
+  <Card title="Personal overview" icon="chart-line">
+    View your credit balance, a 14-day request trend chart, top models used, and the most recent requests and credit ledger entries. Navigate to **Personal → Overview**.
+  </Card>
+  <Card title="Online playground" icon="play">
+    Generate images directly in the browser. Supports text-to-image and image-to-image with real-time credit deduction shown per request. Navigate to **Personal → Playground**.
+  </Card>
+  <Card title="API docs" icon="book">
+    Explore ready-to-use curl and Python SDK code snippets. Includes a task history list so you can trace past generation jobs. Navigate to **Personal → API Docs**.
+  </Card>
+  <Card title="API Keys" icon="key">
+    Create, disable, or apply rate limits to your `sk-` API keys. Supports RPM, TPM, daily quota, IP allowlist, and model allowlist per key. Navigate to **Personal → API Keys**.
+  </Card>
+  <Card title="Usage records" icon="list">
+    Browse your full request log and credit transaction ledger, filterable by time range and model. Navigate to **Personal → Usage Records**.
+  </Card>
+  <Card title="Billing & recharge" icon="credit-card">
+    Purchase credit packages and complete checkout through the integrated EPay payment gateway. Navigate to **Personal → Billing**.
+  </Card>
+</CardGroup>
+
+## Admin Management
+
+Admin pages are visible only to users with the administrator role. They cover the full operational surface of the gateway.
+
+<CardGroup cols={2}>
+  <Card title="User management" icon="users" href="/admin/user-management">
+    Create, edit, and delete user accounts. Assign roles, toggle account status, reset passwords, and move users between groups.
+  </Card>
+  <Card title="Credit management" icon="coins" href="/admin/user-management">
+    Manually add or deduct credits for any user with an auditable reason field. View the full credit transaction ledger.
+  </Card>
+  <Card title="GPT account pool" icon="server" href="/admin/account-management">
+    Import ChatGPT accounts via JSON, AT, RT, or ST. Bind proxies, refresh tokens, probe quotas, and monitor account health.
+  </Card>
+  <Card title="Proxy management" icon="shield" href="/admin/account-management">
+    Add HTTP or SOCKS5 proxies. Health scores are probed automatically. Each proxy can be bound to one or more GPT accounts.
+  </Card>
+  <Card title="Model configuration" icon="sliders" href="/admin/monitoring">
+    Map public-facing model slugs to upstream ChatGPT slugs. Set per-image pricing and enable or disable individual models.
+  </Card>
+  <Card title="User groups" icon="layer-group" href="/admin/user-management">
+    Define groups with custom billing multipliers (ratio). Use groups to offer VIP pricing, internal free access, or channel markups.
+  </Card>
+  <Card title="Usage stats" icon="chart-bar" href="/admin/monitoring">
+    Site-wide success rate, token counts, and credit revenue. Filter by time range, model, or individual user.
+  </Card>
+  <Card title="Audit logs" icon="clipboard-list" href="/admin/monitoring">
+    All admin write operations are automatically recorded. High-risk operations require a second confirmation via the `X-Admin-Confirm` header.
+  </Card>
+  <Card title="Database backup" icon="database" href="/deployment/backup">
+    Trigger a `mysqldump` backup on demand, download previous backups, or restore from a selected snapshot.
+  </Card>
+  <Card title="System settings" icon="gear" href="/admin/monitoring">
+    Configure site name, registration toggle, SMTP email, EPay gateway credentials, and runtime scheduler parameters.
+  </Card>
+</CardGroup>
+
+<Note>
+  For a deeper look at account pool operations, see [GPT account pool management](/admin/account-management). For user roles and group billing, see [User and group management](/admin/user-management). For observability and settings, see [Usage stats, audit logs, and system settings](/admin/monitoring).
+</Note>

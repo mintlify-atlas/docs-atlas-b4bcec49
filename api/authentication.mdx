@@ -1,0 +1,81 @@
+---
+title: "Authenticate API requests to gpt2api"
+description: "Create a sk- API key in the Personal Center, pass it as a Bearer token, and configure per-key RPM, daily quota, IP allowlist, and model restrictions."
+---
+
+Every request to a `/v1` endpoint must include an API key in the `Authorization` header. Keys follow the `sk-` prefix format used by OpenAI, making them compatible with any client that supports the OpenAI API.
+
+## Create an API key
+
+<Steps>
+  <Step title="Open Personal Center">
+    Log in to your gpt2api instance and navigate to **Personal Center → API Keys**.
+  </Step>
+  <Step title="Create a key">
+    Click **Create**, give the key a name, and optionally configure limits (see below). Copy the key immediately — it is only shown once.
+  </Step>
+  <Step title="Store the key securely">
+    Treat the key like a password. Do not commit it to source control or expose it in client-side code.
+  </Step>
+</Steps>
+
+## Pass the key in requests
+
+Include the key as a Bearer token in the `Authorization` header on every request.
+
+<CodeGroup>
+
+```bash curl
+curl https://your-domain.com/v1/images/generations \
+  -H "Authorization: Bearer sk-xxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-image-2","prompt":"test"}'
+```
+
+```python Python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://your-domain.com/v1",
+    api_key="sk-xxx",
+)
+
+resp = client.images.generate(
+    model="gpt-image-2",
+    prompt="a quiet mountain lake at dawn",
+)
+print(resp.data[0].url)
+```
+
+</CodeGroup>
+
+## Per-key limits
+
+When creating or editing a key, you can restrict it on several dimensions:
+
+| Limit | Description |
+|-------|-------------|
+| RPM | Maximum requests per minute |
+| Daily quota | Maximum requests per day |
+| Model whitelist | Restrict which model slugs the key can call |
+| IP whitelist | Restrict which source IPs may use the key |
+
+Keys that exceed their RPM limit receive a `429 rate_limit_rpm` error. Keys with no balance on the account receive `402 insufficient_balance`.
+
+## Manage keys
+
+Enable, disable, or update limits at any time from **Personal Center → API Keys**. Disabling a key immediately rejects all requests using it with `401 missing_api_key`.
+
+## Error reference
+
+<ResponseField name="missing_api_key" type="401">
+  No `Authorization` header was provided, or the key does not exist.
+</ResponseField>
+
+<ResponseField name="rate_limit_rpm" type="429">
+  The key has exceeded its configured requests-per-minute limit. Wait and retry.
+</ResponseField>
+
+<ResponseField name="model_not_allowed" type="403">
+  The key's model whitelist does not include the requested model.
+</ResponseField>

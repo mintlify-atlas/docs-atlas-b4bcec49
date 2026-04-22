@@ -1,0 +1,152 @@
+---
+title: "Deploy gpt2api with Docker Compose"
+description: "Deploy gpt2api with Docker Compose: set required secrets, start MySQL and Redis, run auto-migrations, then generate your first image in five minutes."
+---
+
+Docker Compose is the recommended way to run gpt2api in production. A single `docker compose up -d` brings up MySQL 8.0, Redis 7, and the gpt2api server together, with the server automatically waiting for MySQL to be healthy and running all database migrations via Goose before accepting traffic.
+
+<Steps>
+
+### Prerequisites
+
+Before you begin, make sure you have the following ready:
+
+<CardGroup cols={2}>
+  <Card title="Docker 24+" icon="docker">
+    Install Docker Engine and the `docker compose` plugin (v2). Compose V1 (`docker-compose`) is not supported.
+  </Card>
+  <Card title="VPS with chatgpt.com access" icon="server">
+    Your server must be able to reach `chatgpt.com` directly, or you must have at least one working HTTP/SOCKS5 proxy that can.
+  </Card>
+  <Card title="ChatGPT Plus account" icon="key">
+    At least one ChatGPT Plus, Team, or Codex account. You will need to export its AT/RT/ST token or full JSON session info.
+  </Card>
+  <Card title="2 GB RAM minimum" icon="microchip">
+    MySQL's InnoDB buffer pool is configured to 512 MB by default. 2 GB total is a safe floor for a single-node deployment.
+  </Card>
+</CardGroup>
+
+### Clone the repository and prepare the environment file
+
+```bash
+git clone https://github.com/432539/gpt2api.git
+cd gpt2api/deploy
+cp .env.example .env
+```
+
+This copies the example environment file to `.env`, which Docker Compose reads automatically. You will edit this file in the next step.
+
+### Edit `.env` — set mandatory secrets
+
+Open `.env` in your editor and change the four mandatory fields before starting any container:
+
+| Variable | Purpose | Requirement |
+|---|---|---|
+| `JWT_SECRET` | Signs all user JWT tokens | At least 32 random characters |
+| `CRYPTO_AES_KEY` | AES-256-GCM encryption for stored account tokens and cookies | Exactly 64 hex characters (32 bytes) |
+| `MYSQL_ROOT_PASSWORD` | MySQL root password | Any strong password |
+| `MYSQL_PASSWORD` | Password for the `gpt2api` database user | Any strong password |
+
+Use these one-liners to generate cryptographically random values:
+
+<CodeGroup>
+
+```bash Generate CRYPTO_AES_KEY
+openssl rand -hex 32
+# Output example: a3f1c2d4e5b6a7f8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2
+```
+
+```bash Generate JWT_SECRET
+openssl rand -base64 48 | tr -d '=/+' | cut -c1-48
+# Output example: 7hKmNpQrStUvWxYzAbCdEfGhIjKlMnOpQrStUvWxYzAb
+```
+
+</CodeGroup>
+
+<Warning>
+Never use the placeholder values from `.env.example` in production. The defaults (`dev_secret_change_me…` and `0123456789abcdef…`) are public knowledge and will compromise all encrypted account credentials stored in the database.
+</Warning>
+
+### Start the stack
+
+```bash
+docker compose up -d --build
+docker compose logs -f server
+```
+
+Watch the logs. On first boot, the `server` container automatically:
+
+1. Waits for the `mysql` healthcheck to pass
+2. Runs `goose up` to apply all database migrations (user tables, account pool, audit log, backup metadata, and more)
+3. Starts the HTTP service on `:8080`
+
+<Note>
+You do not need to run migrations manually. The entrypoint script handles this on every container start, making upgrades safe — just pull the new image and restart.
+</Note>
+
+The default exposed ports are:
+
+| Service | Port | Description |
+|---|---|---|
+| `server` | `8080` | OpenAI-compatible gateway + admin API |
+| `mysql` | `3306` | Business database |
+| `redis` | `6379` | Distributed locks, rate-limiting, caching |
+
+### First login and password change
+
+Open `http://<your-server-ip>:8080/` in your browser. Log in with the default superadmin credentials:
+
+- **Email:** `admin@example.com`
+- **Password:** `admin123`
+
+<Warning>
+Change the admin password immediately after first login. The default credentials are committed to the repository and are publicly known.
+</Warning>
+
+### Five-minute setup: run your first image generation
+
+Follow these steps in the admin panel to go from a fresh deployment to a working image generation in under five minutes:
+
+1. **Admin → Proxy management** — add at least one HTTP or SOCKS5 proxy. Confirm the health indicator turns green.
+2. **Admin → GPT Accounts** — import accounts in JSON, AT, RT, or ST format. Bind each account to the proxy you just added.
+3. **Admin → Model Config** — verify that `gpt-image-2` (and optionally `picture_v2` for IMG2) is listed and enabled.
+4. **Admin → Users** — add credits to your own account so the billing system allows requests.
+5. **Personal → Playground** — open the text-to-image tab, enter a prompt, and click Generate.
+6. Watch the server logs to confirm success:
+
+```bash
+docker compose logs -f server | grep "image runner"
+```
+
+A successful IMG2 hit looks like:
+
+```text
+image runner IMG2 direct hit (from SSE)
+image runner result summary  turns_used=1 is_preview=false signed_count=2
+```
+
+</Steps>
+
+## Compose services and volumes
+
+The `docker-compose.yml` defines three core services:
+
+| Service | Image | Role |
+|---|---|---|
+| `mysql` | `mysql:8.0` | Persistent business database with `utf8mb4`, InnoDB buffer pool 512 MB, max connections 500 |
+| `redis` | `redis:7-alpine` | Distributed locks, token bucket rate-limiting, caching — AOF persistence enabled |
+| `server` | Built from `deploy/Dockerfile` | gpt2api application, listens on `:8080` |
+
+Named Docker volumes created by the compose file:
+
+| Volume | Mount path in container | Contents |
+|---|---|---|
+| `mysql_data` | `/var/lib/mysql` | MySQL data files |
+| `redis_data` | `/data` | Redis AOF journal |
+| `backups` | `/app/data/backups` | Database backup archives (`.sql.gz`) |
+
+The `deploy/logs/` directory on the host is bind-mounted to `/app/logs` inside the server container for easy log access without `docker exec`.
+
+<Note>
+The `configs/` directory from the repository root is mounted read-only at `/app/configs`. You can override any field in `config.yaml` via `GPT2API_*` environment variables without editing the file directly. For example, `app.listen` becomes `GPT2API_APP_LISTEN`.
+</Note>

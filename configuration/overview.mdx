@@ -1,0 +1,139 @@
+---
+title: "Configuration overview for gpt2api"
+description: "gpt2api uses a YAML config file with environment variable overrides for every field, covering app, database, scheduler, security, and payment settings."
+---
+
+gpt2api is configured through a single YAML file at `configs/config.yaml`. Every field in that file can also be overridden at runtime with an environment variable, which is how the Docker Compose setup injects secrets without baking them into the image. The config is loaded once at startup via [Viper](https://github.com/spf13/viper) and is immutable for the lifetime of the process — restart the server to apply changes.
+
+## Environment variable override pattern
+
+Any config field can be overridden with an environment variable using the `GPT2API_` prefix followed by the section and field name, uppercased and joined with underscores:
+
+```
+GPT2API_<SECTION>_<FIELD>
+```
+
+Examples:
+
+| Config field | Environment variable |
+|---|---|
+| `app.listen` | `GPT2API_APP_LISTEN` |
+| `app.base_url` | `GPT2API_APP_BASE_URL` |
+| `jwt.secret` | `GPT2API_JWT_SECRET` |
+| `crypto.aes_key` | `GPT2API_CRYPTO_AES_KEY` |
+| `scheduler.min_interval_sec` | `GPT2API_SCHEDULER_MIN_INTERVAL_SEC` |
+| `mysql.max_open_conns` | `GPT2API_MYSQL_MAX_OPEN_CONNS` |
+
+The Docker Compose setup in `deploy/docker-compose.yml` uses a `.env` file to set these overrides. Copy `deploy/.env.example` to `deploy/.env` and edit it — you never need to touch `config.yaml` directly in a containerized deployment.
+
+## Config sections
+
+<CardGroup cols={2}>
+  <Card title="app" icon="server">
+    Service name, runtime environment (`dev` or `prod`), HTTP listen address, and the public base URL used to construct signed image proxy URLs.
+  </Card>
+  <Card title="log" icon="scroll">
+    Log level (`debug`, `info`, `warn`, `error`), format (`console` or `json`), and output destination (`stdout` or a file path).
+  </Card>
+  <Card title="mysql" icon="database">
+    MySQL DSN, connection pool size (`max_open_conns`, `max_idle_conns`), and connection lifetime. Production deployments should use 500+ open connections to support high image concurrency.
+  </Card>
+  <Card title="redis" icon="database">
+    Redis address, password, database index, and pool size. Redis handles distributed account leases, RPM/TPM token buckets, and scheduler state. Use pool size 500+ in production.
+  </Card>
+  <Card title="jwt" icon="key">
+    JWT signing secret, access token TTL (default 24 hours), refresh token TTL (default 30 days), and issuer string. The secret must be changed before production use.
+  </Card>
+  <Card title="crypto" icon="lock">
+    AES-256-GCM key used to encrypt stored account tokens (AT, cookies) at rest. Must be exactly 64 hex characters (32 bytes). Changing this after accounts are imported requires re-importing all accounts.
+  </Card>
+  <Card title="security" icon="shield">
+    bcrypt cost factor for password hashing and the list of allowed CORS origins for the frontend. See [Security configuration](/configuration/security) for full details.
+  </Card>
+  <Card title="scheduler" icon="sliders">
+    Account lease parameters: minimum interval between uses per account, daily usage circuit-breaker ratio, Redis lock TTL, 429 cooldown, and warning-page pause duration. See [Scheduler configuration](/configuration/scheduler) for full details.
+  </Card>
+  <Card title="upstream" icon="arrow-up-right">
+    Base URL for `chatgpt.com`, request timeout, and SSE read timeout. The SSE timeout should be 300+ seconds for batch image generation to avoid premature disconnections.
+  </Card>
+  <Card title="epay" icon="credit-card">
+    EPay payment gateway settings for credit recharge: gateway URL, merchant PID, signing key, callback URL, and return URL. Leave blank to disable the recharge payment channel.
+  </Card>
+  <Card title="smtp" icon="envelope">
+    SMTP server settings for email notifications (registration welcome, recharge confirmation). Leave `host` blank to disable email entirely without affecting the main API flow.
+  </Card>
+  <Card title="backup" icon="archive">
+    Database backup configuration: storage directory, retention count, paths to `mysqldump` and `mysql` binaries, upload size limit, and whether the restore endpoint is enabled.
+  </Card>
+</CardGroup>
+
+## Full example
+
+The complete annotated configuration is available in the repository at `configs/config.example.yaml`:
+
+```yaml
+app:
+  name: gpt2api
+  env: dev              # dev | prod
+  listen: ":8080"
+  base_url: "http://localhost:8080"
+
+log:
+  level: info           # debug | info | warn | error
+  format: console       # console | json
+  output: stdout        # stdout | /var/log/gpt2api.log
+
+mysql:
+  dsn: "gpt2api:gpt2api@tcp(127.0.0.1:3306)/gpt2api?parseTime=true&loc=Local&charset=utf8mb4&collation=utf8mb4_unicode_ci"
+  max_open_conns: 100   # production: 500+
+  max_idle_conns: 20
+  conn_max_lifetime_sec: 3600
+
+redis:
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+  pool_size: 100        # production: 500+
+
+jwt:
+  secret: "CHANGE_ME_TO_RANDOM_32_BYTES_SECRET"
+  access_ttl_sec: 86400
+  refresh_ttl_sec: 2592000
+  issuer: "gpt2api"
+
+crypto:
+  aes_key: "CHANGE_ME_TO_64_HEX_CHARS_AES_256_KEY_000000000000000000000000"
+
+security:
+  bcrypt_cost: 10
+  cors_origins:
+    - "http://localhost:5173"
+
+scheduler:
+  min_interval_sec: 60
+  daily_usage_ratio: 0.6
+  lock_ttl_sec: 1200
+  cooldown_429_sec: 600
+  warned_pause_hours: 24
+
+upstream:
+  base_url: "https://chatgpt.com"
+  request_timeout_sec: 60
+  sse_read_timeout_sec: 300
+```
+
+## Subsection references
+
+For detailed parameter descriptions and tuning guidance, see:
+
+<CardGroup cols={2}>
+  <Card title="Scheduler configuration" icon="sliders" href="/configuration/scheduler">
+    All scheduler and upstream parameters, how the distributed lease system works, and tuning guidance for different concurrency targets.
+  </Card>
+  <Card title="Security configuration" icon="shield" href="/configuration/security">
+    JWT, AES-256-GCM crypto, bcrypt cost, CORS origins, and production security best practices.
+  </Card>
+  <Card title="Environment variables" icon="terminal" href="/configuration/environment-variables">
+    The full reference for all Docker Compose environment variables in `.env.example`.
+  </Card>
+</CardGroup>

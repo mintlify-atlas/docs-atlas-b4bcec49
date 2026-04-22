@@ -1,0 +1,103 @@
+---
+title: "Proxy pool and per-account binding"
+description: "Manage HTTP and SOCKS5 proxies in gpt2api with automatic health scoring and mandatory per-account binding to prevent IP fingerprint mixing and reduce ban risk."
+---
+
+gpt2api requires a proxy for every ChatGPT account in the pool. This is not a performance option — it is a risk control requirement. `chatgpt.com` combines IP address, account identity, TLS fingerprint, and device fingerprint into a single risk signal. When multiple accounts share an IP, the platform treats them as a coordinated multi-account operation and can ban the entire group. Binding each account to its own dedicated proxy keeps these fingerprints isolated.
+
+## Why proxies are mandatory
+
+`chatgpt.com` performs joint risk scoring on:
+
+- **IP address** — the origin of each HTTP/TLS connection
+- **Account identity** — the authenticated user behind the session token
+- **TLS fingerprint** — the JA3/JA4 hash of the TLS handshake (gpt2api uses `utls` to emulate a real Edge 143 browser)
+- **Device fingerprint** — the `oai-device-id` and `oai-session-id` headers gpt2api sends per-account
+
+If the same IP appears across multiple accounts, the IP×account correlation becomes visible to `chatgpt.com`'s anomaly detection. A single proxy shared between two accounts can result in both accounts being flagged, even if each account would be safe in isolation.
+
+<Warning>
+  Never assign one proxy to more than one account. If you manage 100 accounts, you need 100 distinct proxy endpoints.
+</Warning>
+
+## Supported proxy types
+
+| Type | Format | Notes |
+|------|--------|-------|
+| HTTP | `http://user:pass@host:port` | Standard HTTP CONNECT tunneling |
+| HTTPS | `https://user:pass@host:port` | TLS to the proxy itself before tunneling |
+| SOCKS5 | `socks5://user:pass@host:port` | Full TCP tunnel; preferred for lower overhead |
+
+Credentials in the URL are optional. If the proxy requires no authentication, omit `user:pass@`.
+
+## Health scoring
+
+gpt2api probes each proxy automatically and maintains a health score visible in the dashboard:
+
+<Steps>
+  <Step title="Probe">
+    gpt2api sends a test request through the proxy to `chatgpt.com` (or a configured probe URL). It measures latency and checks for a successful response.
+  </Step>
+  <Step title="Score">
+    Each probe updates the proxy's health score. A score of 100 indicates a fast, reliable proxy. Lower scores reflect elevated latency or intermittent failures. A score of 0 means the proxy is unreachable or blocked.
+  </Step>
+  <Step title="Dashboard indicator">
+    The proxy list in Admin → Proxy management shows a color-coded health indicator: green (healthy), yellow (degraded), red (unreachable). The raw score is shown alongside.
+  </Step>
+</Steps>
+
+Run **Admin → Proxy management → Probe all** at any time to force a fresh health check across all proxies.
+
+## Importing proxies
+
+You can add proxies one at a time or in bulk:
+
+<CodeGroup>
+
+```text Single proxy
+socks5://user:password@203.0.113.45:1080
+```
+
+```text Batch import (one per line)
+http://user:pass@198.51.100.1:8888
+socks5://user:pass@198.51.100.2:1080
+socks5://user:pass@198.51.100.3:1080
+http://198.51.100.4:3128
+```
+
+</CodeGroup>
+
+Paste the list into **Admin → Proxy management → Import** and click **Save**. gpt2api validates each entry and runs an initial health probe immediately after import.
+
+## Binding a proxy to an account
+
+After importing proxies, bind each one to an account:
+
+<Steps>
+  <Step title="Open the account">
+    Go to **Admin → GPT accounts** and click **Edit** on the account you want to configure.
+  </Step>
+  <Step title="Select a proxy">
+    In the **Proxy** dropdown, choose an available proxy. The dropdown shows each proxy's health score to help you pick a healthy one.
+  </Step>
+  <Step title="Save">
+    Click **Save**. All subsequent requests from this account will route through the selected proxy. The binding is stored in the database and survives server restarts.
+  </Step>
+</Steps>
+
+An account without a proxy binding will not be picked by the scheduler. The admin dashboard marks unbound accounts with a warning indicator.
+
+## Admin dashboard operations
+
+| Operation | Location | Description |
+|-----------|----------|-------------|
+| Add proxy | Admin → Proxy management → New | Add a single proxy endpoint |
+| Batch import | Admin → Proxy management → Import | Paste multiple proxy URLs, one per line |
+| Probe all | Admin → Proxy management → Probe all | Refresh health scores for all proxies |
+| Bind to account | Admin → GPT accounts → Edit | Assign a proxy to a specific account |
+| View health | Proxy management list | Color-coded indicator and numeric score per proxy |
+| Delete | Proxy row → Delete | Remove a proxy. Accounts bound to it must be re-bound manually |
+
+<Note>
+  Deleting a proxy does not automatically unbind it from accounts. After deletion, affected accounts will appear in the scheduler's unbound queue and must be assigned a new proxy before they can process requests.
+</Note>

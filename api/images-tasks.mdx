@@ -1,0 +1,98 @@
+---
+title: "GET /v1/images/tasks/:id — poll task status"
+description: "GET /v1/images/tasks/:id retrieves a past image generation task by ID. Returns status, signed image URLs, credit cost, and error details for completed tasks."
+---
+
+Every call to `POST /v1/images/generations` creates a task record in the database and returns its `task_id` in the response. Use this endpoint to retrieve the full task record — including the final image URLs, credit cost, and status — by that ID. Only the key owner can access their own tasks.
+
+## Request
+
+**`GET /v1/images/tasks/:id`**
+
+**Authorization:** `Bearer sk-xxx`
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `task_id` returned by a previous call to [`POST /v1/images/generations`](/api/images-generations) or [`POST /v1/images/edits`](/api/images-edits).
+</ParamField>
+
+## Response
+
+<ResponseField name="task_id" type="string">
+  The task identifier, matching the path parameter.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Current task state. One of:
+  - `dispatched` — task created, not yet dispatched to upstream
+  - `running` — generation in progress
+  - `success` — generation complete, `data` is populated
+  - `failed` — generation failed, see `error`
+</ResponseField>
+
+<ResponseField name="data" type="object[]">
+  Generated image objects. Only present when `status` is `success`.
+  <Expandable title="properties">
+    <ResponseField name="url" type="string">
+      HMAC-signed proxy URL. Safe to embed directly in `<img src>`.
+    </ResponseField>
+    <ResponseField name="file_id" type="string">
+      Upstream file identifier from chatgpt.com.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="created" type="integer">
+  Unix timestamp of when the task was created.
+</ResponseField>
+
+<ResponseField name="finished_at" type="integer">
+  Unix timestamp of when the task completed. `0` if not yet finished.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Human-readable error message when `status` is `failed`.
+</ResponseField>
+
+<ResponseField name="credit_cost" type="integer">
+  Credits consumed by this task. `0` if the task has not completed billing.
+</ResponseField>
+
+## Example
+
+<CodeGroup>
+
+```bash curl
+# Get a task by its ID
+curl https://your-domain.com/v1/images/tasks/img_2631ffad... \
+  -H "Authorization: Bearer sk-xxx"
+```
+
+```python Python
+import httpx
+
+BASE = "https://your-domain.com/v1"
+HEADERS = {"Authorization": "Bearer sk-xxx"}
+
+# Retrieve a known task
+result = httpx.get(f"{BASE}/images/tasks/img_2631ffad...", headers=HEADERS).json()
+
+if result["status"] == "success":
+    for img in result["data"]:
+        print(img["url"])
+elif result["status"] == "failed":
+    print("Generation failed:", result.get("error"))
+else:
+    print("Task status:", result["status"])
+```
+
+</CodeGroup>
+
+<Note>
+  Only the key owner can retrieve their own tasks. Requesting a task that belongs to a different user returns `404 not_found`.
+</Note>
+
+<Tip>
+  The personal dashboard at **Personal Center → API Docs** shows your full image task history with status and image previews — no API call required.
+</Tip>

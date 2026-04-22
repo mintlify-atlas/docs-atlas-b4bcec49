@@ -1,97 +1,65 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "gpt2api: OpenAI-compatible ChatGPT gateway"
+description: "gpt2api is a self-hosted OpenAI-compatible gateway for GPT-Image-2 with multi-account pooling, credit billing, proxy management, and a full admin dashboard."
 ---
 
-## Setting up
+gpt2api is a self-hosted gateway that bridges ChatGPT Plus/Team accounts with any OpenAI-compatible client. Drop in your `base_url` and start generating high-quality images with `gpt-image-2` — no API key purchase required. It includes a full admin console for managing account pools, proxies, user credits, and usage analytics.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Deploy with Docker and make your first image generation call in five minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    Understand how the gateway, scheduler, and account pool work together.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Explore the OpenAI-compatible endpoints for images, chat, and models.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Admin Guide" icon="sliders" href="/admin/dashboard">
+    Manage accounts, users, proxies, and billing from the admin dashboard.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Key capabilities
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="GPT-Image-2 generation" icon="image" href="/features/image-generation">
+    Text-to-image and image-to-image with IMG2 gray-bucket detection returning up to 4 high-res images per call.
+  </Card>
+  <Card title="IMG2 gray-bucket hit" icon="bullseye" href="/features/img2-gray-bucket">
+    Automatic detection and retry logic to maximize IMG2 hits and skip preview-only fallbacks.
+  </Card>
+  <Card title="Multi-account pool" icon="users" href="/features/account-pool">
+    Import accounts via AT/RT/ST/JSON, with auto-refresh, quota detection, and circuit breaking.
+  </Card>
+  <Card title="Proxy pool" icon="network-wired" href="/features/proxy-pool">
+    HTTP/SOCKS5 proxy management with per-account binding and health scoring.
+  </Card>
+  <Card title="Credit billing" icon="coins" href="/features/billing-credits">
+    Pre-deduct/settle credit wallet with group multipliers and EPay recharge integration.
+  </Card>
+  <Card title="Distributed scheduling" icon="server" href="/configuration/scheduler">
+    Redis-based scheduler with min-interval, daily quota, and 429 cooldown for anti-ban protection.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started
 
-## Need inspiration?
+<Steps>
+  <Step title="Deploy with Docker">
+    Clone the repository, copy `.env.example` to `.env`, set your secrets, and run `docker compose up -d`.
+  </Step>
+  <Step title="Add accounts and proxies">
+    Log in to the admin dashboard and import your ChatGPT Plus/Team accounts and proxies.
+  </Step>
+  <Step title="Create an API key">
+    Go to **Personal Center → API Keys** and create a `sk-` key with your desired quotas.
+  </Step>
+  <Step title="Generate your first image">
+    Point any OpenAI SDK at your deployment URL and call `/v1/images/generations` with `model: "gpt-image-2"`.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Note>
+  gpt2api focuses on image generation (GPT-Image-2 / DALL·E 3). The chat completions route is fully implemented in code but the UI entry is disabled by default pending a Turnstile solver integration. See [Image Generation](/features/image-generation) for details.
+</Note>

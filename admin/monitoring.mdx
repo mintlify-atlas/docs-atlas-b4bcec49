@@ -1,0 +1,132 @@
+---
+title: "Usage stats, audit logs, and system settings"
+description: "Monitor gateway usage, review admin audit trails, and configure system-wide settings including SMTP, EPay, and scheduler parameters in gpt2api."
+---
+
+gpt2api provides three interconnected admin surfaces for observability and configuration: **Usage Stats** for site-wide performance metrics, **Audit Logs** for a tamper-evident trail of all admin write operations, and **System Settings** for runtime configuration of the gateway's core parameters. Together these pages give operators full visibility and control without requiring direct database or config file access.
+
+## Usage stats
+
+Navigate to **Admin → Usage Stats** (`/admin/usage`) for a live view of gateway performance.
+
+### Available metrics
+
+<CardGroup cols={2}>
+  <Card title="Success rate" icon="chart-line">
+    Percentage of requests that completed without error, calculated from `usage_logs.status`. Filter by time range to spot degradation events.
+  </Card>
+  <Card title="Token counts" icon="hash">
+    Aggregate input and output token consumption across all models and users for the selected period.
+  </Card>
+  <Card title="Credit revenue" icon="coins">
+    Total credits consumed by all users, correlating directly to billing activity. Breakdowns by model and user are available.
+  </Card>
+  <Card title="Image task breakdown" icon="image">
+    Counts and success rates from the `image_tasks` table, including IMG2 hit rate per account and model.
+  </Card>
+</CardGroup>
+
+### Filtering
+
+Use the filter bar to narrow results by:
+
+- **Time range** — preset options (last 24 hours, 7 days, 30 days) or a custom date range.
+- **Model** — select one or more model slugs to isolate traffic for a specific model.
+- **User** — enter a username or user ID to view stats for a single user.
+
+<Note>
+  The stats page is backed directly by the `image_tasks` and `usage_logs` tables. For custom queries or long-term retention analysis, connect to MySQL directly and query these tables. See the [architecture overview](/architecture) for the full schema reference.
+</Note>
+
+## Audit logs
+
+Navigate to **Admin → Audit Logs** (`/admin/audit`) for the full record of admin activity.
+
+### What is logged
+
+Every admin write operation — creating, updating, or deleting any resource — is automatically recorded by the audit middleware before the response is returned. Reads are not logged. The following fields are captured for each entry:
+
+| Field | Description |
+|-------|-------------|
+| Admin user | Username and user ID of the administrator who performed the action |
+| Action | HTTP method and handler name (e.g., `PUT /admin/users/:id`) |
+| Target | The resource type and identifier affected |
+| Before / after | Snapshot of the resource state before and after the change |
+| Timestamp | UTC time the operation completed |
+| IP address | Source IP of the admin request |
+
+### High-risk operations
+
+Certain destructive or sensitive operations require a second confirmation before they execute. To confirm a high-risk operation, include the header `X-Admin-Confirm: true` in your request. The dashboard UI prompts for this confirmation automatically with a modal dialog.
+
+<Warning>
+  Operations that require `X-Admin-Confirm` include bulk account deletion, force-marking recharge orders as paid, and manual database restore. These actions are irreversible. The confirmation requirement cannot be disabled from the UI.
+</Warning>
+
+## System settings
+
+Navigate to **Admin → System Settings** (`/admin/settings`) to configure runtime parameters. Changes take effect immediately without restarting the server.
+
+### Site and registration
+
+<Steps>
+  <Step title="Set the site name">
+    The site name appears in email notifications and the browser tab title. Update it under **Site name** in the General section.
+  </Step>
+  <Step title="Toggle open registration">
+    Enable or disable user self-registration. When disabled, only administrators can create new accounts. Useful for private or invite-only deployments.
+  </Step>
+</Steps>
+
+### SMTP email configuration
+
+Configure outbound email for password reset and notification messages:
+
+- **SMTP host and port** — your mail server address and port (typically 465 for TLS, 587 for STARTTLS).
+- **Username and password** — credentials for the sending account.
+- **From address** — the sender address shown to recipients.
+- **Test email** — send a test message to any address to verify the configuration before saving.
+
+### EPay payment gateway
+
+Connect your EPay merchant account to enable credit package purchases:
+
+- **Gateway URL** — the base URL of your EPay instance (e.g., `https://pay.example.com`).
+- **PID** — your EPay merchant PID.
+- **Key** — your EPay API key, used to sign and verify payment callbacks.
+
+<Note>
+  After changing EPay credentials, verify the integration by making a small test purchase through the user-facing billing page at `/personal/billing`.
+</Note>
+
+### Scheduler parameters
+
+The following scheduler parameters can be changed at runtime from System Settings without redeploying:
+
+| Parameter | Description |
+|-----------|-------------|
+| `min_interval_sec` | Minimum seconds between two consecutive requests on the same account. Increase this to reduce per-account request frequency and lower ban risk. |
+| `daily_usage_ratio` | Fraction of an account's daily quota that can be consumed before it is automatically taken offline (e.g., `0.6` = offline at 60% consumption). |
+| `cooldown_429_sec` | Seconds an account is held in cooldown after receiving a `429` rate-limit response. |
+| `lock_ttl_sec` | TTL of the Redis account lease lock. Should exceed the longest expected request duration. |
+| `warned_pause_hours` | Hours an account is forcibly paused after the gateway detects a ChatGPT warning page in the response. |
+
+## Model configuration
+
+Navigate to **Admin → Model Configuration** (`/admin/models`) to control which models are available to downstream callers and how they are priced.
+
+<Steps>
+  <Step title="Map public slug to upstream slug">
+    Each model has a **public slug** (what callers pass in their API request, e.g., `gpt-image-2`) and an **upstream slug** (what is sent to ChatGPT, e.g., `picture_v2`). Set the upstream slug to match the actual model identifier used by the ChatGPT account pool.
+  </Step>
+  <Step title="Set price per image">
+    Enter the number of credits to deduct per successfully generated image. This base price is then scaled by the user's group billing multiplier (ratio) at request time.
+  </Step>
+  <Step title="Enable or disable the model">
+    Use the **Enabled** toggle to make a model available or unavailable to API callers. Disabled models return a `404` response from the `/v1/models` endpoint and are rejected at the gateway before any account is leased.
+  </Step>
+</Steps>
+
+<Note>
+  The model slug mapping is applied at the gateway layer, so you can expose a consistent public API surface even when upstream slug names change due to ChatGPT account tier differences (e.g., Plus accounts use `gpt-5-3`, free accounts use `gpt-5`).
+</Note>

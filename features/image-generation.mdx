@@ -1,0 +1,158 @@
+---
+title: "Image generation with gpt-image-2"
+description: "Use gpt-image-2 for text-to-image, image-to-image, and edits. Covers reference_images, task history lookup, and the HMAC-signed image proxy endpoint."
+---
+
+gpt2api exposes image generation through the same endpoint shape as the official OpenAI API. You send a prompt (and optionally reference images) to `/v1/images/generations`, and the gateway routes the request through a pooled ChatGPT Plus or Team account. The response contains HMAC-signed proxy URLs that serve the final image bytes directly from your own domain — bypassing `chatgpt.com`'s hotlink protection entirely.
+
+## Supported modes
+
+<CardGroup cols={3}>
+  <Card title="Text-to-image" icon="pen-to-square">
+    Send a text prompt; the upstream `picture_v2` pipeline renders the image and returns one or more signed URLs.
+  </Card>
+  <Card title="Image-to-image" icon="image">
+    Include `reference_images` in your JSON payload (URLs, data URLs, or raw base64). Up to 4 reference images per call.
+  </Card>
+  <Card title="Image edits" icon="scissors">
+    Post `multipart/form-data` to `/v1/images/edits` with one or more image files plus a prompt. Internally equivalent to image-to-image.
+  </Card>
+</CardGroup>
+
+## Request parameters
+
+`POST /v1/images/generations` accepts a JSON body with the following fields:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `model` | string | `gpt-image-2` | Model slug as configured in Admin → Model configuration |
+| `prompt` | string | required | Text description of the image to generate |
+| `n` | integer | `1` | Number of images to return. Clamped to 1–4 |
+| `size` | string | `1024x1024` | Output dimensions: `1024x1024`, `1792x1024`, or `1024x1792` |
+| `reference_images` | array | — | Non-standard extension. Each element may be an `https://` URL, a `data:<mime>;base64,...` data URL, or a raw base64 string. Max 4 images, 20 MB each |
+
+## Response format
+
+A synchronous response follows the OpenAI `ImageGenResponse` shape with two additional fields:
+
+```json
+{
+  "created": 1776582860,
+  "task_id": "img_2631ffad9a4b11e5b92d",
+  "is_preview": false,
+  "data": [
+    {
+      "url": "https://your-domain.com/p/img/img_2631ffad.../0?exp=1776669260000&sig=a3f2...",
+      "file_id": "file-abc123"
+    }
+  ]
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `data[].url` | HMAC-signed proxy URL routed through `/p/img/:task/:idx`. No auth header required; signature encodes expiry |
+| `task_id` | Stable identifier for this generation. Use it to poll status or retrieve the task later |
+| `is_preview` | `true` means the account did not land in the IMG2 gray bucket and the image is an IMG1 low-res preview. See [IMG2 gray-bucket detection](/features/img2-gray-bucket) |
+
+## Code examples
+
+### Text-to-image
+
+<CodeGroup>
+
+```bash curl
+curl https://your-domain.com/v1/images/generations \
+  -H "Authorization: Bearer sk-xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2",
+    "prompt": "a cute orange cat playing with yarn, studio ghibli style",
+    "n": 1,
+    "size": "1024x1024"
+  }'
+```
+
+```python Python (OpenAI SDK)
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://your-domain.com/v1",
+    api_key="sk-xxx",
+)
+
+resp = client.images.generate(
+    model="gpt-image-2",
+    prompt="a cute orange cat playing with yarn, studio ghibli style",
+    n=1,
+    size="1024x1024",
+)
+
+print(resp.data[0].url)
+```
+
+</CodeGroup>
+
+### Image-to-image (reference images)
+
+Pass one or more images via the `reference_images` extension field. Each entry can be an HTTPS URL or an inline data URL:
+
+```bash curl
+curl https://your-domain.com/v1/images/generations \
+  -H "Authorization: Bearer sk-xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2",
+    "prompt": "combine these two images into a cyberpunk poster",
+    "n": 1,
+    "size": "1792x1024",
+    "reference_images": [
+      "https://example.com/ref1.jpg",
+      "data:image/png;base64,iVBORw0KGgoAAAANS..."
+    ]
+  }'
+```
+
+### Image edits (multipart)
+
+`POST /v1/images/edits` accepts `multipart/form-data` — the same shape as the official OpenAI edits endpoint:
+
+```bash curl
+curl https://your-domain.com/v1/images/edits \
+  -H "Authorization: Bearer sk-xxx" \
+  -F "image=@/path/to/photo.png" \
+  -F "prompt=add a sunset sky in the background" \
+  -F "model=gpt-image-2" \
+  -F "n=1" \
+  -F "size=1024x1024"
+```
+
+Form fields mirror the JSON parameters. Multiple images can be supplied with repeated `image` fields or using `image[]`, `images[]`, or `image_1` / `image_2` naming. Maximum 4 images, 20 MB each.
+
+## Task history lookup
+
+Every successful response includes a `task_id`. Use [`GET /v1/images/tasks/:id`](/api/images-tasks) to retrieve the full task record — including image URLs, credit cost, and final status — at any time after generation completes.
+
+```bash
+curl https://your-domain.com/v1/images/tasks/img_xxx \
+  -H "Authorization: Bearer sk-xxx"
+```
+
+The response includes `status` (`dispatched`, `running`, `success`, `failed`), `data` with signed URLs once complete, and `credit_cost`.
+
+## Image proxy endpoint
+
+All image URLs returned by gpt2api use the internal proxy path:
+
+```
+GET /p/img/:task_id/:idx?exp=<unix_ms>&sig=<hmac_hex>
+```
+
+- **No `Authorization` header required.** Authentication is handled by the HMAC signature baked into the URL.
+- The signature covers `task_id`, `idx`, and `exp` using a process-level random secret. URLs expire after 24 hours by default (the secret rotates on server restart, which also invalidates existing URLs).
+- On each request, the server resolves the original `chatgpt.com` signed URL from the database, fetches the image bytes using the bound account's credentials and proxy, and streams the result to the client.
+- This bypasses the `chatgpt.com` `estuary/content` hotlink protection that would return HTTP 403 on direct client access.
+
+<Note>
+  Image URLs embedded in API responses are already the signed proxy form — you never receive a raw `chatgpt.com` URL. You can embed them directly in `<img src>` tags or pass them to downstream clients.
+</Note>

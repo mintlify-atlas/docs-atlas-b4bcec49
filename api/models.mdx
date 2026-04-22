@@ -1,0 +1,94 @@
+---
+title: "GET /v1/models — list available models"
+description: "GET /v1/models returns the enabled model list for your API key in OpenAI format. Model slugs map to upstream chatgpt.com slugs configured in the admin panel."
+---
+
+The `/v1/models` endpoint returns the list of models your API key is allowed to use. The response follows the OpenAI models list format, so it works with any client or SDK that reads the model list dynamically.
+
+## Request
+
+**`GET /v1/models`**
+
+**Authorization:** `Bearer sk-xxx`
+
+No request body or query parameters.
+
+## Response
+
+<ResponseField name="object" type="string">
+  Always `"list"`.
+</ResponseField>
+
+<ResponseField name="data" type="object[]">
+  List of model objects.
+  <Expandable title="model object">
+    <ResponseField name="id" type="string">
+      The public model slug — this is the value to pass as `"model"` in generation requests.
+    </ResponseField>
+    <ResponseField name="object" type="string">
+      Always `"model"`.
+    </ResponseField>
+    <ResponseField name="created" type="integer">
+      Unix timestamp of when the model was added to the system.
+    </ResponseField>
+    <ResponseField name="owned_by" type="string">
+      Always `"chatgpt"` for models served by this gateway.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Example
+
+<CodeGroup>
+
+```bash curl
+curl https://your-domain.com/v1/models \
+  -H "Authorization: Bearer sk-xxx"
+```
+
+```python Python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://your-domain.com/v1",
+    api_key="sk-xxx",
+)
+
+models = client.models.list()
+for m in models.data:
+    print(m.id)
+```
+
+</CodeGroup>
+
+### Example response
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "gpt-image-2",
+      "object": "model",
+      "created": 1700000000,
+      "owned_by": "chatgpt"
+    },
+    {
+      "id": "picture_v2",
+      "object": "model",
+      "created": 1700000000,
+      "owned_by": "chatgpt"
+    }
+  ]
+}
+```
+
+## Model configuration
+
+Models are managed by the admin in **Admin → Model Configuration**. Each model entry maps:
+
+- A **public slug** (the `id` you pass as `"model"` in requests) to an **upstream slug** (the internal chatgpt.com model identifier)
+- Per-image or per-token pricing used for credit billing
+- An enabled/disabled toggle — disabled models do not appear in this list
+
+If your API key has a model whitelist configured, only whitelisted models appear in the response even if more are enabled globally.

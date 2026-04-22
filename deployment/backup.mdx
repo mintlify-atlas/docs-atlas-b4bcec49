@@ -1,0 +1,121 @@
+---
+title: "Database backup and restore"
+description: "Create on-demand mysqldump backups, download or upload snapshot files, and restore the database from the gpt2api admin panel with built-in restore safeguards."
+---
+
+gpt2api includes a built-in database backup system accessible from the admin panel. Backups are created with `mysqldump` and compressed with gzip, then stored in the `backups` Docker volume. The backup UI covers the full lifecycle: create, list, download, upload an external backup, and restore — with safeguards on the destructive operations.
+
+## Navigating to the backup panel
+
+In the admin panel, go to **Admin → Database Backup** (`/admin/backup`). The page lists all existing backup files with their size and creation time.
+
+## Creating a backup
+
+Click **Create backup** to trigger an immediate `mysqldump` of the entire `gpt2api` database. The server:
+
+1. Runs `mysqldump --single-transaction --quick` against the MySQL container
+2. Compresses the output with gzip
+3. Writes the `.sql.gz` file to `/app/data/backups` inside the container (the `backups` Docker volume)
+4. Records the backup metadata in the database for the file listing
+
+<Note>
+Backups are non-blocking for reads. The `--single-transaction` flag ensures a consistent snapshot without locking tables, so image generation and API traffic continue normally during a backup.
+</Note>
+
+## Downloading a backup
+
+Click the **Download** button next to any listed backup to download the `.sql.gz` archive to your local machine. Keep copies off the server — the `backups` volume lives on the same host as your database, so a disk failure affects both.
+
+## Deleting old backups
+
+Use the **Delete** button next to individual backups to remove them. The `BACKUP_RETENTION` environment variable (default: `30`) controls how many recent backups the system keeps automatically; set it to `0` to disable automatic cleanup entirely.
+
+## Uploading an external backup
+
+To restore from a backup file that originated outside this instance (for example, a cold copy made with `mysqldump` directly, or a backup downloaded from another server), use the **Upload** button to upload a `.sql.gz` file. Once uploaded, the file appears in the backup list and can be restored normally.
+
+## Restoring from a backup
+
+<Warning>
+Restore is a high-risk, destructive operation. It **overwrites the entire database** with the contents of the selected backup file. All data written after that backup was created will be permanently lost. There is no undo.
+</Warning>
+
+Because of this risk, the restore endpoint is **disabled by default** (`BACKUP_ALLOW_RESTORE=false`). Follow this procedure to perform a restore:
+
+<Steps>
+
+### Enable the restore endpoint
+
+Edit your `.env` file:
+
+```env
+BACKUP_ALLOW_RESTORE=true
+```
+
+Then restart the server container to apply the change:
+
+```bash
+docker compose up -d server
+```
+
+### Perform the restore in the admin panel
+
+Navigate to **Admin → Database Backup**, locate the backup file you want to restore, and click **Restore**. The UI will prompt you to enter your admin password as a second confirmation before proceeding.
+
+The server enforces this confirmation via the `X-Admin-Confirm` request header, which the UI populates automatically. Direct API calls to the restore endpoint without this header will be rejected regardless of whether restore is enabled.
+
+### Disable the restore endpoint
+
+After the restore completes, immediately set the flag back to `false` and restart the container:
+
+```env
+BACKUP_ALLOW_RESTORE=false
+```
+
+```bash
+docker compose up -d server
+```
+
+<Note>
+Leaving `BACKUP_ALLOW_RESTORE=true` in production is a security risk. Any admin-authenticated session could trigger a restore. Treat this flag the same way you would treat maintenance mode: enable it only for the duration of the operation.
+</Note>
+
+</Steps>
+
+## Permission model
+
+All backup operations require the `system:backup` RBAC permission. Superadmins have this permission by default. The table below summarizes the additional requirements per operation:
+
+| Operation | Permission | Extra requirement |
+|---|---|---|
+| List / download backups | `system:backup` | — |
+| Create backup | `system:backup` | — |
+| Delete backup | `system:backup` | `X-Admin-Confirm: <password>` |
+| Upload backup | `system:backup` | `X-Admin-Confirm: <password>` |
+| Restore database | `system:backup` | `BACKUP_ALLOW_RESTORE=true` + `X-Admin-Confirm: <password>` |
+
+All admin write operations, including backup and restore actions, are automatically recorded in the `admin_audit_logs` table and viewable at **Admin → Audit Log**.
+
+## Production storage recommendations
+
+The `backups` Docker volume stores backup files on the same host as your database. For production:
+
+<CardGroup cols={2}>
+  <Card title="NFS mount" icon="network-wired">
+    Replace the named `backups` volume with a bind mount to an NFS share. All replicas in a multi-node setup will then read and write backups to the same location.
+  </Card>
+  <Card title="S3 fuse mount" icon="cloud">
+    Mount an S3 bucket (using `s3fs` or `rclone mount`) at the backup directory path. Backups are stored durably off-host at low cost with no extra tooling required.
+  </Card>
+</CardGroup>
+
+For an additional cold-backup safety net outside the admin UI, you can run `mysqldump` directly from the server container:
+
+```bash
+docker compose exec server mysqldump \
+  -hmysql -ugpt2api -p \
+  --single-transaction --quick \
+  gpt2api | gzip > gpt2api-$(date +%F).sql.gz
+```
+
+This produces a local `.sql.gz` file on the Docker host that you can transfer offsite with `rsync` or upload to object storage independently of the admin backup system.

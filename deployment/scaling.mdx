@@ -1,0 +1,159 @@
+---
+title: "Horizontal scaling and high availability"
+description: "Scale gpt2api horizontally with Docker Compose, shared Redis distributed locks, and a load balancer. Covers connection pool tuning and performance benchmarks."
+---
+
+The default Docker Compose configuration targets a single-node deployment, which is sufficient for most use cases. When your account pool grows beyond a few hundred accounts or you need zero-downtime deployments, gpt2api's architecture allows you to scale horizontally with minimal configuration changes — the distributed lock layer in Redis is already designed for multi-replica operation.
+
+## Scaling a single node
+
+To run multiple `server` replicas on one machine, use Docker Compose's built-in scaling:
+
+```bash
+docker compose up -d --scale server=3
+```
+
+<Note>
+You must place a reverse proxy (Nginx or Traefik) in front of the replicas when running more than one. The `server` containers will each attempt to bind port 8080 unless you remove the host port binding from `docker-compose.yml` and let the load balancer handle external traffic.
+</Note>
+
+## Requirements for multi-node operation
+
+All nodes in a multi-replica or multi-host setup must share the following resources. Without shared state, replicas will operate on stale account lease data, produce duplicate backup files, and issue tokens that other nodes cannot verify.
+
+<CardGroup cols={2}>
+  <Card title="Shared MySQL" icon="database">
+    All server replicas must point to the same MySQL DSN. The scheduler, billing, and audit systems are fully relational — split databases will produce inconsistent state.
+  </Card>
+  <Card title="Shared Redis" icon="bolt">
+    Redis distributed locks are the mechanism that prevents two replicas from leasing the same ChatGPT account simultaneously. All nodes must connect to the same Redis instance (or cluster).
+  </Card>
+  <Card title="Shared backups volume" icon="hard-drive">
+    The `backups` Docker volume stores `.sql.gz` files written by whichever node triggers a backup. Mount this to NFS or an S3 fuse mount so all nodes can read and list each other's backups.
+  </Card>
+  <Card title="Identical secrets" icon="lock">
+    `JWT_SECRET` and `CRYPTO_AES_KEY` must be the same value on every node. Mismatched JWT secrets will cause cross-node authentication failures; mismatched AES keys will corrupt stored account credentials when a different node decrypts them.
+  </Card>
+</CardGroup>
+
+## Adding a load balancer
+
+Place Nginx or Traefik as an L7 load balancer in front of the server replicas. A minimal Nginx upstream block:
+
+<CodeGroup>
+
+```nginx Nginx upstream configuration
+upstream gpt2api {
+    server 127.0.0.1:8081;
+    server 127.0.0.1:8082;
+    server 127.0.0.1:8083;
+    keepalive 64;
+}
+
+server {
+    listen 80;
+    server_name your-domain.com;
+
+    location / {
+        proxy_pass         http://gpt2api;
+        proxy_http_version 1.1;
+        proxy_set_header   Connection "";
+        proxy_set_header   Host $host;
+        proxy_set_header   X-Real-IP $remote_addr;
+        # SSE requires no buffering
+        proxy_buffering    off;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+```yaml Traefik dynamic config
+http:
+  services:
+    gpt2api:
+      loadBalancer:
+        servers:
+          - url: "http://server1:8080"
+          - url: "http://server2:8080"
+          - url: "http://server3:8080"
+  routers:
+    gpt2api:
+      rule: "Host(`your-domain.com`)"
+      service: gpt2api
+      entryPoints:
+        - websecure
+```
+
+</CodeGroup>
+
+<Note>
+SSE streaming responses (image polling and, when enabled, text completions) require `proxy_buffering off` in Nginx and a sufficiently long `proxy_read_timeout`. The default image generation timeout in `config.yaml` is 60 seconds; set your proxy timeout to at least 300 seconds for batch workloads.
+</Note>
+
+## Performance targets
+
+The following numbers come from the benchmarks documented in the README, using a 100+ account pool on a single server node:
+
+| Workload | Configuration | Target throughput |
+|---|---|---|
+| Image generation (IMG2, 100+ accounts) | `min_interval_sec=60` | ≥ 1,000 concurrent images |
+| Text SSE (when enabled) | `min_interval_sec=30` | ≥ 2,000 concurrent streams |
+| Per-key RPM via Redis token bucket | Default pool size | 5,000 RPM without pressure |
+
+Throughput scales linearly with the number of accounts in the pool. Adding more server replicas without adding accounts will not increase image generation throughput — the bottleneck is the account pool size and `min_interval_sec`.
+
+## Tuning for high concurrency
+
+For production deployments targeting high concurrency, increase the connection pool sizes beyond their defaults:
+
+```yaml
+# configs/config.yaml  (or override via GPT2API_* env vars)
+mysql:
+  max_open_conns: 500   # default is lower; increase for high replica counts
+
+redis:
+  pool_size: 500        # governs both lock acquisition and rate-limit token buckets
+```
+
+<Warning>
+Keeping `max_open_conns` and `pool_size` below 500 on a busy multi-replica deployment will cause connection exhaustion under load. MySQL's own `max_connections` in `docker-compose.yml` is already set to 500 — ensure your MySQL server (or managed cloud instance) is configured to the same value or higher.
+</Warning>
+
+The scheduler parameters that most directly affect stability under high concurrency:
+
+```yaml
+scheduler:
+  min_interval_sec: 60      # minimum seconds between two requests on the same account
+  daily_usage_ratio: 0.6    # auto-circuit-break an account when it exceeds 60% of daily quota
+  cooldown_429_sec: 600     # cool-down period after consecutive 429 responses
+  lock_ttl_sec: 1200        # Redis lease TTL; auto-released if the server crashes mid-request
+```
+
+## Load testing guidance
+
+Use `vegeta` or `wrk2` to run constant-rate load tests against the image generation endpoint:
+
+```bash
+# vegeta: 50 RPS for 60 seconds
+echo "POST https://your-domain.com/v1/images/generations" \
+  | vegeta attack -rate=50 -duration=60s \
+      -header="Authorization: Bearer sk-xxx" \
+      -header="Content-Type: application/json" \
+      -body='{"model":"gpt-image-2","prompt":"a cute orange cat","n":1,"size":"1024x1024"}' \
+  | vegeta report
+```
+
+After a load test, query `usage_logs` to see the outcome distribution:
+
+```sql
+SELECT
+  status,
+  COUNT(*) AS count,
+  ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS pct
+FROM usage_logs
+WHERE created_at > NOW() - INTERVAL 10 MINUTE
+GROUP BY status
+ORDER BY count DESC;
+```
+
+A healthy result shows `success` dominating. A high rate of `account_busy` means the account pool is undersized relative to request rate; a high rate of `upstream_429` means `min_interval_sec` needs to be increased.
